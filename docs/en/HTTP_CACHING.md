@@ -827,6 +827,23 @@ async def items(category: str = "all", page: int = 1): ...
 `?category=books&page=04&_=1739` and `?page=4&category=books` now share the
 entry of `?category=books&page=4`.
 
+!!! warning "Check that the route does not reflect undeclared parameters"
+    With `"auto"`, the response to a request with extra parameters is stored
+    under the key of the request without them. If the handler, a dependency or
+    a template puts an undeclared parameter into the response, one client's
+    `/list?page=1&utm=<anything>` is then served to every client of
+    `/list?page=1` until the entry expires (cache poisoning). Without
+    `key_params`, that request has an entry of its own and reaches only the
+    client that sent it.
+
+    Typical sources are `request.url` (`str(request.url)`,
+    `include_query_params()`, `replace_query_params()`, pagination and
+    canonical links built from it), `request.query_params` and the raw query
+    string. FastAPI-CacheX cannot detect them, which is why `"auto"` is not
+    the default. Before turning it on for a route, check that its response is
+    built from declared parameters only; declare or list any other parameter
+    it reads, or keep the default key.
+
 "Declared" means anywhere in the route's dependency tree: the handler's own
 parameters, those of its dependencies and of theirs, and the route's, the
 router's, `include_router()`'s and the app's `dependencies=`. The name an
@@ -873,8 +890,7 @@ What it does not key on:
 - A parameter the handler reads without declaring it: from
   `request.query_params`, `request.url` (`str(request.url)`,
   `include_query_params()`, `replace_query_params()`, a link built from it) or
-  the raw query string. Declare it, or list it (below); otherwise the response
-  to one client's `?utm=<anything>` is served to every client.
+  the raw query string. Declare it, or list it (below); see the warning above.
 
 A route with a query parameter model (`Annotated[Filters, Query()]`) keys on the
 whole query string instead, and logs a `WARNING` once saying so; list the
@@ -898,10 +914,7 @@ declare is keyed on every value as sent, for a handler that reads it from
 `request.query_params`.
 
 `key_params="query"` keys on the whole query string, as a route without
-`key_params` does. That stays the default: `"auto"` is opt-in, route by route,
-because a handler that reflects an undeclared parameter into its response is a
-problem for one client without it and for every client with it. Check each
-route before turning it on. `key_params` applies to the default key builder only,
+`key_params` does, and stays the default. `key_params` applies to the default key builder only,
 so it is rejected with `key_builder`, and `sort_query` is accepted only with
 `"query"`.
 

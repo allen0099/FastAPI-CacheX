@@ -410,6 +410,11 @@ async def items(category: str = "all", page: int = 1): ...
 
 `?category=books&page=04&_=1739` 與 `?page=4&category=books` 現在共用 `?category=books&page=4` 的項目。
 
+!!! warning "確認路由不會把未宣告的參數反射到回應中"
+    使用 `"auto"` 時，帶了額外參數的請求，其回應會存在不帶那些參數的請求的快取鍵下。如果 handler、依賴項或模板把未宣告的參數放進回應，某個用戶端送出的 `/list?page=1&utm=<任意值>` 得到的回應，在項目過期前就會提供給所有請求 `/list?page=1` 的用戶端（快取投毒）。不設 `key_params` 時，這個請求有自己的項目，只會影響送出它的用戶端。
+
+    常見的來源有 `request.url`（`str(request.url)`、`include_query_params()`、`replace_query_params()`，以及以它組出的分頁與 canonical 連結）、`request.query_params` 與原始查詢字串。FastAPI-CacheX 無法偵測這些用法，這也是 `"auto"` 不是預設值的原因。為路由啟用前，請確認它的回應只由已宣告的參數組成；它讀取的其他參數請宣告或列進清單，否則請保留預設的快取鍵。
+
 「宣告」指的是路由依賴項樹中的任何位置：handler 自己的參數、它的依賴項及其依賴項的參數，以及路由、router、`include_router()` 與應用程式的 `dependencies=`。`APIKeyQuery` 讀取的名稱也會放進快取鍵，因此持有不同金鑰的呼叫者仍各有自己的項目。`int` 會寫成十進位，因此 `04`、`+4` 與 `4` 共用同一筆項目；值為 `int` 的 `Enum` 或 `Literal` 也一樣，它們的 `list`、`tuple[int, ...]` 或 `Sequence` 則依送出的順序逐一這樣寫。無法通過宣告驗證的值以送出的原樣放進快取鍵。
 
 其他值一律以送出的原樣放進快取鍵：`str`、`float`、`bool`、`Decimal`、`UUID`、`datetime`、值為 `str` 的 `Enum`、`set`、union、型別別名、`int` 的子類別等。用戶端會用不同的寫法送出這些值（`1` 與 `1.0`、`1` 與 `true`、時區寫成 `Z` 或 `+00:00`、大寫的 UUID、set 的順序），驗證器也會改寫它們（`to_lower`、不分大小寫的 `Enum`）。若統一寫法，這類請求得到的快取鍵就會與不設 `key_params` 時不同，照著用戶端寫法呼叫的 `invalidate_path()` 會找不到項目，甚至會把 handler 區分開的值合併（union 中的 `"1"` 與 `1`）。用戶端仍可改變它們的寫法（`1.0`、`1.00` 等）來產生新項目，與任何 `str` 參數相同。
@@ -424,7 +429,7 @@ await invalidate_path(request, "/items", query={"category": "books", "page": 4})
 
 - 標頭與 cookie 參數，和以前一樣：把回應依賴的標頭列在 [`vary`](#varying-on-request-headers)。
 - 路徑參數：路徑以送出的樣子放進快取鍵，所以 `/items/04` 與 `/items/4` 仍是兩筆項目（[#696](https://github.com/allen0099/FastAPI-CacheX/issues/696)）。
-- handler 沒有宣告、卻自行讀取的參數：來自 `request.query_params`、`request.url`（`str(request.url)`、`include_query_params()`、`replace_query_params()`、以它組出的連結）或原始查詢字串。請宣告它，或把它列出來（見下文）；否則某個用戶端送出 `?utm=<任意值>` 得到的回應，會提供給所有用戶端。
+- handler 沒有宣告、卻自行讀取的參數：來自 `request.query_params`、`request.url`（`str(request.url)`、`include_query_params()`、`replace_query_params()`、以它組出的連結）或原始查詢字串。請宣告它，或把它列出來（見下文）；見上方的警告。
 
 使用查詢參數模型（`Annotated[Filters, Query()]`）的路由會改以整個查詢字串作為快取鍵，並記錄一次 `WARNING` 說明；列出模型的欄位，就只以它們作為快取鍵，除非模型允許額外欄位（`extra="allow"`）或有欄位使用 `AliasPath`，因為它們會讀取沒人宣告的名稱。使用 `validation_alias=AliasPath(...)` 的路由也這樣做；這些情況下，名稱清單也會改以整個查詢字串作為快取鍵。讀取其他名稱的模型驗證器（例如把 `search` 對應到 `q` 的 `mode="before"` 驗證器）不會被察覺：請把那些名稱也列進清單。
 
@@ -432,7 +437,7 @@ await invalidate_path(request, "/items", query={"category": "books", "page": 4})
 
 名稱清單則以清單中的參數作為快取鍵：`key_params=["category", "page"]`。清單必須包含路由宣告的每個參數，否則第一個走到快取的請求就會拋出 `CacheXError`，所以清單不會落後於路由。清單中有、但路由沒有宣告的名稱，會以送出的每個值原樣放進快取鍵，供從 `request.query_params` 讀取它的 handler 使用。
 
-`key_params="query"` 以整個查詢字串作為快取鍵，與沒有 `key_params` 的路由相同。這也一直是預設行為：`"auto"` 需要逐一路由選用，因為 handler 若把沒宣告的參數反射到回應中，沒有它時只影響送出請求的那個用戶端，有了它就會影響所有用戶端。啟用前請先檢查每個路由。`key_params` 只套用於預設的 key builder，因此與 `key_builder` 一起使用會被拒絕，而 `sort_query` 只能搭配 `"query"`。
+`key_params="query"` 以整個查詢字串作為快取鍵，與沒有 `key_params` 的路由相同，也一直是預設行為。`key_params` 只套用於預設的 key builder，因此與 `key_builder` 一起使用會被拒絕，而 `sort_query` 只能搭配 `"query"`。
 
 ### 在鍵中加入其他段 {#adding-components-to-the-key}
 
