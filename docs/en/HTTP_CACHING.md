@@ -778,9 +778,16 @@ looks like one: the key writes `:` as `%3A`.
 
 The host and path come from the client, so `|` and `%` in them are percent-encoded
 (`%7C` and `%25`). A `Host` header or path containing `|` therefore cannot shift
-the components and make one request's key equal another's. The query string is
-URL-encoded already. `clear_path()` takes the path as your application sees it
-(`request.url.path`) and encodes it the same way; `clear_pattern()` matches the
+the components and make one request's key equal another's. The path is the
+decoded one the router matched (`request.scope["path"]`), so two paths the
+handler tells apart never share a key: `request.url.path` cannot be used,
+since it writes a literal `%23` and a `#` alike and drops a TAB, CR or LF
+([#637](https://github.com/allen0099/FastAPI-CacheX/issues/637)). The query
+string is URL-encoded already. `clear_path()` takes the decoded path, as your
+application sees it, and encodes it the same way (`%3F`, `%23` and `%5C`, which
+`request.url.path` writes for `?`, `#` and `\`, match those characters as well
+as themselves);
+`clear_pattern()` matches the
 stored key, so write `%7C` there for a `|`. 0.4.0 does not read entries
 written by 0.3.x at all; they are cached afresh once (see
 [Migrating to 0.4.0](MIGRATING_0_4.md#cache-keys)).
@@ -814,8 +821,10 @@ The key holds the whole query string, so every distinct one gets an entry of
 its own, and its first request runs the handler. FastAPI ignores a parameter
 the route does not declare, so a client sending `?_=<random>` gets a new entry
 per request without changing the response; free-text or unbounded values of a
-declared parameter (`?q=...`, `?page=...`) do the same. A client can therefore
-grow the cache as fast as it can send requests.
+declared parameter (`?q=...`, `?page=...`) do the same, and so do the spellings
+of a path parameter: `/items/4`, `/items/04` and `/items/004` reach an
+`item_id: int` handler alike but are three entries. A client can therefore grow
+the cache as fast as it can send requests.
 
 Leaving parameters out of the key would stop only the undeclared ones, not
 `?q=` or `?page=`, and has a risk of its own: a response that reflects a parameter left out (a link built from
@@ -1317,7 +1326,7 @@ async def update_item(item_id: int, request: Request):
 `invalidate_path(request, path, key_builder=None, vary=None, *, query=None, sort_query=None)`
 takes the host, the scheme and the headers from the current request and the
 method (`GET`), path and query from its arguments. `path` is the path the
-cached handler sees in `request.url.path`: already percent-decoded, so build
+cached handler sees: already percent-decoded, so build
 it from the decoded values as above, and with the prefix of a mounted app
 included. `request.url_for(...).path` gives the same string except behind a
 proxy that strips a prefix (it adds `root_path`, which the key does not hold)
@@ -1325,8 +1334,11 @@ and for a path parameter that contains `?` or `#`. The query of the
 cached request goes in `path` (`"/items?page=2"`) or in `query`, as a string, a
 mapping or a sequence of pairs; without one, the entry stored for the path
 with no query is deleted. Because a `?` in `path` starts the query, a literal
-one inside the path is written as `request.url.path` shows it (`%3F` on
-current Starlette).
+one inside the path is written `%3F`, as current Starlette's `request.url.path`
+shows it; `%23` and `%5C` likewise stand for `#` and `\`. Each of the three
+also stands for itself (a client can send a literal `%23`), and the entries of
+both readings are deleted. Any other `%` is literal (`"/files/100%"` for the
+decoded path `/files/100%`).
 
 `invalidate(request)` is the same operation for a request you already have:
 it builds the key from that request as it is, method included. Passing it the

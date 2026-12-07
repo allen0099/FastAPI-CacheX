@@ -92,7 +92,7 @@ cache_key = "|".join(
         escape_key_component(request.url.scheme),  # "http" or "https"
         escape_key_component(request.method),
         escape_key_component(host),  # Host header, normalised (see below)
-        escape_key_component(request.url.path),
+        escape_key_component(request.scope["path"]),  # the decoded path
         query,
     ]
 )

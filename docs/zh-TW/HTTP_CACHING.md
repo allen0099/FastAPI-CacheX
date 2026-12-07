@@ -384,7 +384,7 @@ async def search(request: Request, q: str, limit: int = 10):
 
 在鍵中編碼後超過 200 位元組的查詢字串，會改以 `sha256:` 加上 64 個十六進位字元的摘要儲存，因此用戶端無法讓鍵中查詢的部分無限變長。（超過 250 位元組的整個鍵，含前綴，Memcached 仍會整個雜湊；略低於門檻的查詢配上較長的 host 或路徑仍可能超過。）摘要在排序之後計算，因此順序不同的長查詢仍共用同一筆項目。路徑維持可讀，所以 `clear_path()` 仍找得到該項目（需帶上 `include_params=True`，因為查詢不是空的），監控路由則以 `query_params` 顯示這個摘要。用戶端送出的查詢不可能看起來像摘要：鍵中的 `:` 會寫成 `%3A`。
 
-host 與路徑來自用戶端，因此其中的 `|` 與 `%` 會以百分比編碼寫入（`%7C` 與 `%25`）。含有 `|` 的 `Host` 標頭或路徑因此無法讓各段錯位，使某個請求的快取鍵與另一個請求相同。查詢字串本來就經過 URL 編碼。`clear_path()` 接受應用程式看到的路徑（`request.url.path`），並以同樣方式編碼；`clear_pattern()` 比對的是儲存的快取鍵，所以在模式中要把 `|` 寫成 `%7C`。0.4.0 完全不讀取 0.3.x 寫入的項目，它們會重新快取一次（見[遷移至 0.4.0](MIGRATING_0_4.md#cache-keys)）。
+host 與路徑來自用戶端，因此其中的 `|` 與 `%` 會以百分比編碼寫入（`%7C` 與 `%25`）。含有 `|` 的 `Host` 標頭或路徑因此無法讓各段錯位，使某個請求的快取鍵與另一個請求相同。路徑取的是路由比對用的解碼後路徑（`request.scope["path"]`），因此 handler 區分開的兩個路徑不會共用快取鍵；不能用 `request.url.path`，因為它把字面上的 `%23` 與 `#` 寫成同樣的字串，還會刪掉 TAB、CR 與 LF（[#637](https://github.com/allen0099/FastAPI-CacheX/issues/637)）。查詢字串本來就經過 URL 編碼。`clear_path()` 接受應用程式看到的解碼後路徑，並以同樣方式編碼（`request.url.path` 為 `?`、`#`、`\` 寫出的 `%3F`、`%23`、`%5C`，同時比對這些字元與字面上的寫法）；`clear_pattern()` 比對的是儲存的快取鍵，所以在模式中要把 `|` 寫成 `%7C`。0.4.0 完全不讀取 0.3.x 寫入的項目，它們會重新快取一次（見[遷移至 0.4.0](MIGRATING_0_4.md#cache-keys)）。
 
 host 會先經過正規化，讓同一個來源的各種寫法共用同一筆項目：轉為小寫（主機名稱不分大小寫），並去除空的連接埠或該 scheme 的預設連接埠（http 為 `:80`，https 為 `:443`）。在 http 上，`Example.com`、`example.com:80` 與 `example.com` 是同一個鍵 `example.com`；`example.com:8080` 保留連接埠，IPv6 位址則保留方括號（`[::1]:8000`）。scheme 以應用程式看到的為準：在終止 TLS 的代理之後，除非套用了代理的標頭（uvicorn 會套用 `--forwarded-allow-ips` 中位址送來的標頭），否則 scheme 是 `http`，因此這類代理送來的 `Host: example.com:443` 會保留連接埠。沒有 `Host` 標頭的請求使用 `unknown`。
 
@@ -400,7 +400,7 @@ app.add_middleware(
 
 ### 用戶端變換的查詢字串 {#varying-query-strings}
 
-快取鍵包含整個查詢字串，因此每個不同的查詢字串都會有自己的項目，它的第一個請求也會執行 handler。FastAPI 會忽略路由沒有宣告的參數，所以送出 `?_=<亂數>` 的用戶端每次請求都會產生新項目，回應卻完全相同；已宣告參數的自由文字或沒有上限的值（`?q=...`、`?page=...`）也一樣。用戶端因此能以它送出請求的速度撐大快取。
+快取鍵包含整個查詢字串，因此每個不同的查詢字串都會有自己的項目，它的第一個請求也會執行 handler。FastAPI 會忽略路由沒有宣告的參數，所以送出 `?_=<亂數>` 的用戶端每次請求都會產生新項目，回應卻完全相同；已宣告參數的自由文字或沒有上限的值（`?q=...`、`?page=...`）也一樣，路徑參數的不同寫法也是：`/items/4`、`/items/04` 與 `/items/004` 送到 `item_id: int` 的 handler 時沒有差別，卻是三筆項目。用戶端因此能以它送出請求的速度撐大快取。
 
 把參數排除在快取鍵之外只能擋下未宣告的參數，擋不住 `?q=`、`?page=`，還會帶來另一種風險：如果回應會反射被排除的參數（例如以 `request.url` 組出的連結），它會存在不帶那個參數的請求的快取鍵下，提供給所有用戶端（快取投毒）。請改為限制快取的容量：
 
@@ -702,7 +702,7 @@ async def update_item(item_id: int, request: Request):
     return {"invalidated": await invalidate_path(request, f"/items/{item_id}")}
 ```
 
-`invalidate_path(request, path, key_builder=None, vary=None, *, query=None, sort_query=None)` 的主機、scheme 與標頭取自目前的請求，方法（`GET`）、路徑與查詢則來自它的參數。`path` 是被快取的 handler 在 `request.url.path` 看到的路徑：已經過百分比解碼，所以請像上面那樣用解碼後的值組出來，並包含掛載應用程式的前綴。`request.url_for(...).path` 會給出相同的字串，但有兩個例外：在會移除前綴的 proxy 後方（它會加上 `root_path`，而鍵裡沒有），以及路徑參數含有 `?` 或 `#` 時。快取請求的查詢可以放在 `path` 裡（`"/items?page=2"`）或以 `query` 傳入，形式可以是字串、mapping 或成對的序列；沒有查詢時，刪除的是該路徑不帶查詢所儲存的項目。由於 `path` 中的 `?` 代表查詢的開始，路徑內字面上的 `?` 要照 `request.url.path` 顯示的方式寫（在目前的 Starlette 上是 `%3F`）。
+`invalidate_path(request, path, key_builder=None, vary=None, *, query=None, sort_query=None)` 的主機、scheme 與標頭取自目前的請求，方法（`GET`）、路徑與查詢則來自它的參數。`path` 是被快取的 handler 看到的路徑：已經過百分比解碼，所以請像上面那樣用解碼後的值組出來，並包含掛載應用程式的前綴。`request.url_for(...).path` 會給出相同的字串，但有兩個例外：在會移除前綴的 proxy 後方（它會加上 `root_path`，而鍵裡沒有），以及路徑參數含有 `?` 或 `#` 時。快取請求的查詢可以放在 `path` 裡（`"/items?page=2"`）或以 `query` 傳入，形式可以是字串、mapping 或成對的序列；沒有查詢時，刪除的是該路徑不帶查詢所儲存的項目。由於 `path` 中的 `?` 代表查詢的開始，路徑內字面上的 `?` 要寫成 `%3F`，也就是目前的 Starlette 在 `request.url.path` 顯示的方式；`%23` 與 `%5C` 也同樣代表 `#` 與 `\`。這三者也代表它們字面上的寫法（用戶端可以送出字面上的 `%23`），兩種解讀的項目都會被刪除。其他的 `%` 都照字面解讀（解碼後的路徑 `/files/100%` 就傳 `"/files/100%"`）。
 
 `invalidate(request)` 是同一個操作，用在你手上已經有請求的時候：它直接以該請求組出鍵，方法也包含在內。因此把 `PUT` 請求本身傳給它不會刪除任何東西，並會記錄一則說明原因的警告，因為 `PUT` 的鍵永遠不會與快取的 `GET` 相符。它只接受 `Request`：傳入路徑字串會拋出 `TypeError`，並指向 `invalidate_path()`。
 
