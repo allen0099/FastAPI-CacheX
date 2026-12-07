@@ -876,9 +876,12 @@ A route with a query parameter model (`Annotated[Filters, Query()]`) keys on the
 whole query string instead, and logs a `WARNING` once saying so; list the
 model's fields to key on them alone, unless it allows extra fields
 (`extra="allow"`), which reads names no one declared. So does a route with a
-`validation_alias=AliasPath(...)`, and every route while `dependency_overrides`
-is set on its app, since the dependencies that run are then not the ones the
-route declares; in these three cases a list falls back too.
+`validation_alias=AliasPath(...)`, and in both cases a list falls back too.
+
+While `app.dependency_overrides` replaces a dependency, as in tests, the
+parameters of the override are keyed instead of the original's, as FastAPI
+runs it. A test that overrides the database dependency therefore keys like
+production does, and a list must also hold the parameters an override reads.
 
 A list of names keys on those: `key_params=["category", "page"]`. It must hold
 every parameter the route declares, or the first request that reaches the

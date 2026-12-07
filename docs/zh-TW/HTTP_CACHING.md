@@ -426,7 +426,9 @@ await invalidate_path(request, "/items", query={"category": "books", "page": 4})
 - 路徑參數：路徑以送出的樣子放進快取鍵，所以 `/items/04` 與 `/items/4` 仍是兩筆項目（[#696](https://github.com/allen0099/FastAPI-CacheX/issues/696)）。
 - handler 沒有宣告、而是從 `request.query_params` 讀取的參數。請宣告它，或把它列出來（見下文）。
 
-使用查詢參數模型（`Annotated[Filters, Query()]`）的路由會改以整個查詢字串作為快取鍵，並記錄一次 `WARNING` 說明；列出模型的欄位，就只以它們作為快取鍵，除非模型允許額外欄位（`extra="allow"`），因為它會讀取沒人宣告的名稱。使用 `validation_alias=AliasPath(...)` 的路由也這樣做；應用程式設定了 `dependency_overrides` 時，每個路由也都這樣做，因為實際執行的依賴項不是路由宣告的那些。這三種情況下，名稱清單也會改以整個查詢字串作為快取鍵。
+使用查詢參數模型（`Annotated[Filters, Query()]`）的路由會改以整個查詢字串作為快取鍵，並記錄一次 `WARNING` 說明；列出模型的欄位，就只以它們作為快取鍵，除非模型允許額外欄位（`extra="allow"`），因為它會讀取沒人宣告的名稱。使用 `validation_alias=AliasPath(...)` 的路由也這樣做；這兩種情況下，名稱清單也會改以整個查詢字串作為快取鍵。
+
+`app.dependency_overrides` 取代某個依賴項時（例如在測試中），放進快取鍵的是替代函式的參數，而不是原依賴項的，與 FastAPI 實際執行的一致。因此覆寫資料庫依賴項的測試，快取鍵與正式環境相同；名稱清單也必須包含替代函式讀取的參數。
 
 名稱清單則以清單中的參數作為快取鍵：`key_params=["category", "page"]`。清單必須包含路由宣告的每個參數，否則第一個走到快取的請求就會拋出 `CacheXError`，所以清單不會落後於路由。清單中有、但路由沒有宣告的名稱，會以送出的每個值原樣放進快取鍵，供從 `request.query_params` 讀取它的 handler 使用。
 

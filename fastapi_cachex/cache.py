@@ -257,11 +257,11 @@ def cache(
             parameter once, every ``int`` in plain decimal, gets the same key
             as without ``key_params``, and ``invalidate()`` needs nothing
             more. A name declared twice with different types is keyed on its
-            values as sent. A route using a query parameter model or an
-            ``AliasPath``, or any route while ``dependency_overrides`` is
-            set, keys on the whole query string instead, logged at
-            ``WARNING`` once per route (a list too, except for a model
-            without ``extra="allow"``). A
+            values as sent. A dependency replaced in ``dependency_overrides``
+            is keyed on its override's parameters. A route using a query
+            parameter model or an ``AliasPath`` keys on the whole query
+            string instead, logged at ``WARNING`` once per route (a list
+            too, except for a model without ``extra="allow"``). A
             list of names keys on those: the route's declared parameters
             must all be in it (``CacheXError`` at request time otherwise),
             and a listed name the route does not declare, read by the handler

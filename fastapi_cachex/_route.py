@@ -314,14 +314,6 @@ def _route_credentials(route: object) -> tuple[tuple[str, str], ...]:
     return tuple(found)
 
 
-# What a route keys on while `app.dependency_overrides` replaces dependencies.
-_OVERRIDDEN = _Plan(
-    {},
-    (),
-    "the parameters of overridden dependencies",
-    "the parameters of overridden dependencies",
-)
-
 # Routes one decorated function remembers the credentials and plan of.
 _MAX_REMEMBERED_ROUTES = 256
 
@@ -727,15 +719,17 @@ class _Route:
     def _plan(self, request: Request) -> _Plan:
         """The query parameters of the route answering ``request``.
 
-        With ``dependency_overrides`` set, the dependencies that run are not
-        the ones the route declares, so nothing is known about them.
+        With ``dependency_overrides`` set on the route's provider (the app,
+        or the app a router is mounted from), the overrides' parameters are
+        read, as FastAPI runs them.
         """
         route = _effective_route(request)
-        providers = (getattr(route, "dependency_overrides_provider", None), request.app)
-        if any(
-            getattr(provider, "dependency_overrides", None) for provider in providers
-        ):
-            return _OVERRIDDEN
+        provider = getattr(route, "dependency_overrides_provider", None)
+        overrides = getattr(provider or request.app, "dependency_overrides", None)
+        if overrides:
+            # ponytail: walked on every request while overrides are set,
+            # which is in tests; memoize if that ever matters.
+            return _route_plan(route, overrides)
         return _per_route(self.route_plans, request, _route_plan)
 
     def _warn_default_change(self, request: Request) -> None:

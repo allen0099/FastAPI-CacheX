@@ -644,24 +644,20 @@ def _r_dep(r: int = 0) -> int:
     return r
 
 
-def test_a_list_while_dependencies_are_overridden_keys_on_the_whole_query(
+def test_a_list_must_hold_the_parameters_of_overrides(
     backend: MemoryBackend,
 ) -> None:
-    calls: list[int] = []
     app = FastAPI()
 
     @app.get("/o")
     @cache(ttl=60, key_params=["page"])
     async def o(value: Annotated[int, Depends(_int_page)]) -> int:
-        calls.append(1)
         return value
 
     app.dependency_overrides[_int_page] = _r_dep
-    client = TestClient(app)
 
-    assert client.get("/o?r=1").json() == 1
-    assert client.get("/o?r=2").json() == 2
-    assert len(calls) == 2
+    with pytest.raises(CacheXError, match=r"leaves out 'r'"):
+        TestClient(app).get("/o?r=1")
 
 
 def test_overrides_of_a_mounted_router_are_seen(backend: MemoryBackend) -> None:
@@ -723,9 +719,7 @@ def test_declarations_of_lookalike_types_are_told_apart(
     assert len(calls) == 2
 
 
-def test_dependency_overrides_fall_back_to_the_whole_query(
-    backend: MemoryBackend,
-) -> None:
+def test_the_parameters_of_overrides_are_keyed(backend: MemoryBackend) -> None:
     calls: list[int] = []
     app = FastAPI()
 
@@ -743,17 +737,41 @@ def test_dependency_overrides_fall_back_to_the_whole_query(
 
     assert client.get("/o?page=1").json() == 1
     assert client.get("/o?page=2").json() == 2
+    assert client.get("/o?page=2&_=1").json() == 2
     assert len(calls) == 2
 
 
-def test_overrides_do_not_trigger_the_default_change_warning(
+def test_overriding_another_dependency_still_drops_undeclared_parameters(
     backend: MemoryBackend,
 ) -> None:
-    app = _items_app([])
+    """A test replacing, say, the database dependency sees what production does."""
+    calls: list[int] = []
+    app = FastAPI()
+
+    def get_db() -> str:
+        return "production"
+
+    @app.get("/d")
+    @cache(ttl=60, key_params="auto")
+    async def d(db: Annotated[str, Depends(get_db)], page: int = 1) -> str:
+        calls.append(1)
+        return f"{db}:{page}"
+
+    app.dependency_overrides[get_db] = lambda: "test"
+    client = TestClient(app)
+
+    assert client.get("/d?page=1&_=1").json() == "test:1"
+    assert client.get("/d?page=1&_=2").json() == "test:1"
+    assert len(calls) == 1
+
+
+def test_overrides_do_not_hide_the_default_change_warning(
+    backend: MemoryBackend,
+) -> None:
+    app = _items_app([], key_params=None)
     app.dependency_overrides[_int_page] = _raw_page
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+    with pytest.warns(FutureWarning, match="fastapi-cachex 0.8.0 will key"):
         TestClient(app).get("/items?_=1")
 
 

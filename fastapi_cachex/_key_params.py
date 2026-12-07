@@ -12,6 +12,7 @@ import collections.abc
 import types
 import typing
 from collections.abc import Iterable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from operator import itemgetter
@@ -20,6 +21,7 @@ from typing import Any
 from typing import Literal
 from urllib.parse import urlencode
 
+from fastapi.dependencies.utils import get_dependant
 from fastapi.security import APIKeyQuery
 from pydantic import BaseModel
 from pydantic import TypeAdapter
@@ -282,7 +284,19 @@ def _declarations(field: Any) -> _Declarations:
     return [(names, param)], None, None
 
 
-def _route_plan(route: object) -> _Plan:
+def _overridden(dependant: Any, overrides: Mapping[Any, Any] | None) -> Any:
+    """``dependant`` as FastAPI runs it: its override's, if it has one."""
+    if not overrides or dependant.call not in overrides:
+        return dependant
+    return get_dependant(
+        path=dependant.path,
+        call=overrides[dependant.call],
+        name=dependant.name,
+        scope=dependant.scope,
+    )
+
+
+def _route_plan(route: object, overrides: Mapping[Any, Any] | None = None) -> _Plan:
     """The query parameters declared anywhere in ``route``'s dependency tree.
 
     The handler's own, those of every dependency (also the router's and the
@@ -291,6 +305,9 @@ def _route_plan(route: object) -> _Plan:
     or constraints is keyed on its values as sent, all of them if either
     declaration reads all: one declaration's canonical form could merge
     values the other tells apart.
+
+    A dependency in ``overrides`` (``dependency_overrides``) is replaced by
+    its override's parameters, as FastAPI's ``solve_dependencies`` does.
     """
     root = getattr(route, "dependant", None)
     if root is None:
@@ -321,7 +338,7 @@ def _route_plan(route: object) -> _Plan:
             unknown = unknown or unknown_names
             for names, param in declarations:
                 declare(names, param)
-        pending.extend(dependant.dependencies)
+        pending.extend(_overridden(sub, overrides) for sub in dependant.dependencies)
     return _Plan(params, tuple(groups), fallback, unknown)
 
 
