@@ -47,7 +47,7 @@ warnings.filterwarnings("ignore", message="memory backend with several workers")
 
 清理 task 會在第一次快取呼叫所在的事件迴圈（event loop）上啟動。若之後的呼叫在另一個迴圈上執行（例如第一個迴圈已關閉），task 會在新的迴圈上重新啟動。關閉應用程式時，`await backend.aclose()` 會取消 task 並等待它結束（參見[關閉後端](#closing-a-backend)）；`stop_cleanup()` 只會要求取消。task 只以弱參考（weak reference）持有後端，因此沒有呼叫 `aclose()` 就被丟棄的後端仍會連同其中的項目一起被釋放，它的 task 則在下次醒來時結束。先前的版本會把這樣的後端一直留在記憶體中，只要它的事件迴圈還存在就不會釋放。
 
-預設沒有容量上限：項目只會在過期時離開，因此記憶體用量會隨「請求速率 × `ttl` × 回應大小」成長，而且每個 worker 各自一份；用戶端也可以刻意變換快取路由的查詢字串來撐大它。`MemoryBackend(max_entries=10_000)` 限制項目數量：再多存一筆時，會淘汰最久未使用的項目，不論它是否已過期（讀取命中與每一次寫入都算使用）。`lock:` 下尚未過期的鍵不會被淘汰，持有中的 `CacheLock` 預設就放在那裡（見[分散式鎖](LOCK.md)）；淘汰時略過它，也算使用了它一次，因此已過期的鎖可能比較新的值多留一陣子。持有中的鎖可能讓快取超過上限，直到它們被釋放或過期。請別讓用戶端輸入成為可能以 `lock:` 開頭的鍵名（自訂的 `key_builder`、`CacheManager(key_prefix="")`），否則用戶端就能存入在過期前永遠不會被淘汰的項目。請依預期的項目數乘以 worker 數來決定上限，因為每個 worker 各有一份快取；上限計算的是項目數，不是位元組數。
+預設沒有容量上限：項目只會在過期時離開，因此記憶體用量會隨「請求速率 × `ttl` × 回應大小」成長，而且每個 worker 各自一份；用戶端也可以刻意變換快取路由的查詢字串來撐大它（見[用戶端變換的查詢字串](HTTP_CACHING.md#varying-query-strings)）。`MemoryBackend(max_entries=10_000)` 限制項目數量：再多存一筆時，會淘汰最久未使用的項目，不論它是否已過期（讀取命中與每一次寫入都算使用）。`lock:` 下尚未過期的鍵不會被淘汰，持有中的 `CacheLock` 預設就放在那裡（見[分散式鎖](LOCK.md)）；淘汰時略過它，也算使用了它一次，因此已過期的鎖可能比較新的值多留一陣子。持有中的鎖可能讓快取超過上限，直到它們被釋放或過期。請別讓用戶端輸入成為可能以 `lock:` 開頭的鍵名（自訂的 `key_builder`、`CacheManager(key_prefix="")`），否則用戶端就能存入在過期前永遠不會被淘汰的項目。請依預期的項目數乘以 worker 數來決定上限，因為每個 worker 各有一份快取；上限計算的是項目數，不是位元組數。
 
 ```python
 backend = MemoryBackend(max_entries=10_000)
@@ -204,6 +204,17 @@ backend = AsyncRedisCacheBackend(connection_pool=pool)
 
 若整個 `timeout` 期間所有連線都在使用中，指令會以和上面相同的方式失敗。與 Sentinel 一樣，此時不會使用後端本身的 `host`、`port`、`password`、`db`、逾時設定、`protocol` 與 `retry=`：請在連線池上設定它們（例如在那裡設定 `retry=Retry(NoBackoff(), 0)`），連線池也要由你自己關閉（見[關閉後端](#closing-a-backend)）。Redis 的 `maxclients`（預設 10000）必須涵蓋 `max_connections` 乘以 worker 數。
 
+### 限制 Redis 的記憶體 {#redis-memory}
+
+Redis 預設沒有記憶體上限（`maxmemory 0`），項目會一直保留到 TTL 結束，用戶端變換快取路由的查詢字串就會撐大伺服器的記憶體（[用戶端變換的查詢字串](HTTP_CACHING.md#varying-query-strings)）。請設定 `maxmemory`，以及達到上限時會淘汰的策略：只存放快取的伺服器用 `allkeys-lru`，否則用只淘汰有 TTL 之鍵的 `volatile-lru`。在預設策略 `noeviction` 下，記憶體用滿的伺服器會拒絕寫入：`@cache` 會記錄錯誤，並在不儲存的情況下回應（除非設了 `fail_open=False`），但對那台伺服器其他會存入資料的寫入（取得 `CacheLock`、`AppCache` 寫入、計數器）也都會失敗。
+
+```text
+maxmemory 512mb
+maxmemory-policy allkeys-lru
+```
+
+除了 `noeviction` 以外的每種策略，也會淘汰持有中的 `CacheLock` 鎖；必須維持的鎖請放在自己的伺服器上（[分散式鎖](LOCK.md#behavior)）。tag 的版本也可能被淘汰，使帶有該 tag 的項目視為未命中。
+
 ## Memcached {#memcached}
 
 以 `uv add "fastapi-cachex[memcached]"` 安裝此 extra。0.3.8 之前這個 extra 名為 `memcache`，0.4.0 已移除這個名稱。安裝時遇到不存在的 extra 只會顯示警告，因此 `fastapi-cachex[memcache]` 會裝好套件但不含 `pymemcache`，建構 `MemcachedBackend` 時才會拋出錯誤。請參閱[遷移至 0.4.0](MIGRATING_0_4.md#memcache-extra)。
@@ -236,6 +247,8 @@ BackendProxy.set(backend)
 同步的 pymemcache 用戶端在工作執行緒中執行，並使用連線池，因此並行的請求絕不會共用同一個 socket。寫入會等待伺服器確認（`default_noreply=False`），因此只要 `set()` 返回，就能從連線池中的任何連線讀到該值。每次呼叫只切換到工作執行緒一次，多步驟的[原子操作](#atomic-backend-primitives)也是如此。`delete_many()` 在這一次呼叫中逐一對每個鍵送出 `DELETE`，並回傳實際存在的鍵數；0.3.8 之前它每個鍵都要切換一次執行緒，回傳的是傳入的鍵數。
 
 伺服器無法連線時，所有要送往它的呼叫都會拋出 [`BackendUnavailableError`](#backend-unavailable)，一秒後會再嘗試連線。0.3.8 之前，失敗後一秒內的呼叫會回傳虛構的結果：`get()` 當成未命中、`set()` 沒有任何反應（寫入遺失）、`increment()` 當成新的計數器並回傳 0。設定多台伺服器時，失敗的那台會立即移出輪替，它的鍵會改由其餘伺服器處理，直到它恢復回應。同時在同一台伺服器上失敗的多個呼叫，每一個都會拋出 `BackendUnavailableError`。先前的版本可能改為拋出 `KeyError`、`ValueError` 或 `RuntimeError`，因為 pymemcache 的 `HashClient` 更新失敗伺服器表時沒有加鎖，也可能讓失敗的伺服器永遠留在輪替之外；後端現在會在鎖內更新這張表。
+
+Memcached 的記憶體受 `-m` 選項限制（預設 64 MB）。用滿時，它會淘汰最久未使用的項目，因此變換快取路由查詢字串的用戶端只會把其他項目擠出去，不會讓記憶體成長。鎖與 tag 的版本也會以同樣方式被淘汰（[分散式鎖](LOCK.md#behavior)）。
 
 ## 關閉後端 {#closing-a-backend}
 

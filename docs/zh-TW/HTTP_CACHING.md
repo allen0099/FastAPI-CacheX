@@ -398,6 +398,19 @@ app.add_middleware(
 )
 ```
 
+### 用戶端變換的查詢字串 {#varying-query-strings}
+
+快取鍵包含整個查詢字串，因此每個不同的查詢字串都會有自己的項目，它的第一個請求也會執行 handler。FastAPI 會忽略路由沒有宣告的參數，所以送出 `?_=<亂數>` 的用戶端每次請求都會產生新項目，回應卻完全相同；已宣告參數的自由文字或沒有上限的值（`?q=...`、`?page=...`）也一樣。用戶端因此能以它送出請求的速度撐大快取。
+
+把參數排除在快取鍵之外只能擋下未宣告的參數，擋不住 `?q=`、`?page=`，還會帶來另一種風險：如果回應會反射被排除的參數（例如以 `request.url` 組出的連結），它會存在不帶那個參數的請求的快取鍵下，提供給所有用戶端（快取投毒）。請改為限制快取的容量：
+
+- `MemoryBackend(max_entries=...)` 會淘汰最久未使用的項目（[記憶體](BACKENDS.md#in-memory-default)）。
+- Redis 需要設定 `maxmemory` 與會淘汰的策略，否則會一直成長到伺服器用盡記憶體（[限制 Redis 的記憶體](BACKENDS.md#redis-memory)）。
+- Memcached 受記憶體上限限制，會自行淘汰（[Memcached](BACKENDS.md#memcached)）。
+- 在應用程式前方限流（反向 proxy、API gateway），限制單一用戶端新增項目的速度。
+
+有了容量限制，用戶端最多只能把有用的項目擠出去，降低命中率；它的每個請求對 handler 造成的負擔，與沒有快取的路由相同。
+
 ### 在鍵中加入其他段 {#adding-components-to-the-key}
 
 需要多一個維度（使用者 ID、租戶、語系）的自訂 `key_builder`，應呼叫 `build_cache_key(request, *components)`，而不是自行重組格式。不傳入任何段時，它回傳的正是預設的鍵；每個段會附加在查詢字串之後：

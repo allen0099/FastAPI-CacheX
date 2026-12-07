@@ -808,6 +808,33 @@ app.add_middleware(
 )
 ```
 
+### Query strings clients vary {#varying-query-strings}
+
+The key holds the whole query string, so every distinct one gets an entry of
+its own, and its first request runs the handler. FastAPI ignores a parameter
+the route does not declare, so a client sending `?_=<random>` gets a new entry
+per request without changing the response; free-text or unbounded values of a
+declared parameter (`?q=...`, `?page=...`) do the same. A client can therefore
+grow the cache as fast as it can send requests.
+
+Leaving parameters out of the key would stop only the undeclared ones, not
+`?q=` or `?page=`, and has a risk of its own: a response that reflects a parameter left out (a link built from
+`request.url`) would be stored under the key of requests without it and served
+to every client (cache poisoning). Bound the cache's size instead:
+
+- `MemoryBackend(max_entries=...)` evicts the least recently used entries
+  ([In-memory](BACKENDS.md#in-memory-default)).
+- Redis needs `maxmemory` and an evicting policy, or it grows until the server
+  is full ([Bounding Redis memory](BACKENDS.md#redis-memory)).
+- Memcached is bounded by its memory limit and evicts on its own
+  ([Memcached](BACKENDS.md#memcached)).
+- Rate limiting in front of the app (a reverse proxy, an API gateway) caps how
+  fast one client can add entries.
+
+With a bound, the most a client can do is push useful entries out, which
+lowers the hit rate; each of its requests costs the handler what an uncached
+route would.
+
 ### Adding components to the key
 
 A custom `key_builder` that needs one more dimension (a user ID, a tenant, a
