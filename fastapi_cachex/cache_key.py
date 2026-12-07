@@ -63,6 +63,11 @@ def _query_component(request: Request, sort_query: bool) -> str:
         query = urlencode(sorted(request.query_params.multi_items(), key=itemgetter(0)))
     else:
         query = str(request.query_params)
+    return _bounded_query(query)
+
+
+def _bounded_query(query: str) -> str:
+    """``query``, or ``sha256:`` and its hex digest when it is over 200 bytes."""
     encoded = query.encode()
     if len(encoded) > _QUERY_HASH_THRESHOLD:
         return _QUERY_HASH_PREFIX + hashlib.sha256(encoded).hexdigest()

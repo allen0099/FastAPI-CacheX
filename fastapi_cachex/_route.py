@@ -8,12 +8,15 @@ import asyncio
 import copy
 import logging
 import time
+import warnings
 from collections.abc import Callable
 from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from typing import Any
 from typing import Literal
+from typing import TypeVar
 
 from fastapi import BackgroundTasks
 from fastapi import Request
@@ -38,6 +41,14 @@ from ._coalesce import _release_refresh
 from ._coalesce import _wait_for
 from ._key_builders import _append_key_components
 from ._key_builders import _build_key
+from ._key_params import _DEFAULT_CHANGE_WARNING
+from ._key_params import _declared_query
+from ._key_params import _KeyParamsSetting
+from ._key_params import _missing_from_list
+from ._key_params import _Plan
+from ._key_params import _route_plan
+from ._key_params import _shown
+from ._key_params import _undeclared
 from ._rendering import HandlerCallable
 from ._rendering import _dependency_unshareable_reason
 from ._rendering import _render
@@ -55,6 +66,7 @@ from ._vary import VaryNormaliser
 from ._vary import _is_secret_header
 from ._vary import _vary_components
 from .backends.base import BaseCacheBackend
+from .cache_key import CacheKey
 from .events import CacheReason
 from .events import _emit
 from .exceptions import CacheXError
@@ -302,8 +314,41 @@ def _route_credentials(route: object) -> tuple[tuple[str, str], ...]:
     return tuple(found)
 
 
-# Routes one decorated function remembers the credentials of.
+# What a route keys on while `app.dependency_overrides` replaces dependencies.
+_OVERRIDDEN = _Plan(
+    {},
+    (),
+    "the parameters of overridden dependencies",
+    "the parameters of overridden dependencies",
+)
+
+# Routes one decorated function remembers the credentials and plan of.
 _MAX_REMEMBERED_ROUTES = 256
+
+_T = TypeVar("_T")
+
+
+def _per_route(
+    store: dict[int, tuple[object, _T]],
+    request: Request,
+    compute: Callable[[object], _T],
+) -> _T:
+    """``compute(route)`` for the route answering ``request``, remembered in ``store``.
+
+    By ``id`` (routes are not hashable) with the route kept so the id is not
+    reused: the dependencies are walked once per route rather than on every
+    request. Not by the template: one function can sit on two apps'
+    ``/items`` with different dependencies.
+    """
+    route = _effective_route(request)
+    known = store.get(id(route))
+    if known is None or known[0] is not route:
+        if len(store) >= _MAX_REMEMBERED_ROUTES:
+            # ponytail: forget all at once; only reached if FastAPI ever
+            # builds a new route context per request.
+            store.clear()
+        known = store[id(route)] = (route, compute(route))
+    return known[1]
 
 
 def _effective_route(request: Request) -> object:
@@ -619,28 +664,98 @@ class _Route:
     private_cache_control: str
     warn_bypass: _BypassWarner
 
-    # `_route_credentials` per route, by `id` (routes are not hashable) with
-    # the route kept so the id is not reused: the dependencies are walked once
-    # per route rather than on every request. Not by the template: one
-    # function can sit on two apps' `/items` with different dependencies.
+    # "auto", "query", the listed names, or None when not passed (#695).
+    key_params: _KeyParamsSetting = None
+    # Whether the route keys as 0.7 does by default, so it warns when a
+    # request would get another key from 0.8.0 on (#697).
+    warn_default_change: bool = False
+
+    # `_route_credentials` and `_route_plan` per route (see `_per_route`).
     route_credentials: dict[int, tuple[object, tuple[tuple[str, str], ...]]] = field(
         default_factory=dict
     )
+    route_plans: dict[int, tuple[object, _Plan]] = field(default_factory=dict)
+    # The once-per-route warnings already given: (kind, route template).
+    warned: set[tuple[str, str]] = field(default_factory=set)
 
     def _credentials(self, request: Request) -> list[tuple[str, str]]:
         """``_request_credentials`` for ``request``, with this route's API keys."""
+        credentials: tuple[tuple[str, str], ...] = _per_route(
+            self.route_credentials, request, _route_credentials
+        )
+        return _request_credentials(request, credentials)
+
+    def _key(self, request: Request) -> str:
+        """The key of ``request`` before ``vary``: from ``key_params`` or the builder."""
+        setting = self.key_params
+        if setting is None or setting == "query":
+            if self.warn_default_change:
+                self._warn_default_change(request)
+            return _build_key(self.key_builder, request)
+        plan = self._plan(request)
+        reason = plan.unknown or (plan.fallback if setting == "auto" else None)
+        if reason is not None:
+            if ("fallback", self._label(request)) not in self.warned:
+                self.warned.add(("fallback", self._label(request)))
+                logger.warning(
+                    "key_params on %s cannot key on %s; keying on the whole "
+                    "query string instead.",
+                    self._label(request),
+                    reason,
+                )
+            return _build_key(self.key_builder, request)
+        listed: tuple[str, ...] = ()
+        if setting != "auto":
+            missing = _missing_from_list(plan, setting)
+            if missing:
+                msg = (
+                    f"key_params on {self._label(request)} "
+                    f"leaves out {_shown(missing)}, which the route declares: "
+                    "requests differing in them would share an entry. Add them "
+                    'to the list, or use key_params="auto".'
+                )
+                raise CacheXError(msg)
+            listed = setting
+        key = CacheKey.from_request(request)
+        query = _declared_query(request.query_params, plan, listed)
+        return replace(key, query=query).to_str()
+
+    def _label(self, request: Request) -> str:
+        """The route's template for a message, or the handler's name: never the path sent."""
+        return _route_template(request) or str(getattr(self.func, "__qualname__", "?"))
+
+    def _plan(self, request: Request) -> _Plan:
+        """The query parameters of the route answering ``request``.
+
+        With ``dependency_overrides`` set, the dependencies that run are not
+        the ones the route declares, so nothing is known about them.
+        """
         route = _effective_route(request)
-        known = self.route_credentials.get(id(route))
-        if known is None or known[0] is not route:
-            if len(self.route_credentials) >= _MAX_REMEMBERED_ROUTES:
-                # ponytail: forget all at once; only reached if FastAPI ever
-                # builds a new route context per request.
-                self.route_credentials.clear()
-            known = self.route_credentials[id(route)] = (
-                route,
-                _route_credentials(route),
+        providers = (getattr(route, "dependency_overrides_provider", None), request.app)
+        if any(
+            getattr(provider, "dependency_overrides", None) for provider in providers
+        ):
+            return _OVERRIDDEN
+        return _per_route(self.route_plans, request, _route_plan)
+
+    def _warn_default_change(self, request: Request) -> None:
+        """Warn once if 0.8.0's default key would leave a parameter of ``request`` out."""
+        if not request.query_params:
+            return
+        route = self._label(request)
+        if ("default_change", route) in self.warned:
+            return
+        plan = self._plan(request)
+        if plan.fallback is not None or plan.unknown is not None:
+            return
+        undeclared = _undeclared(request.query_params, plan)
+        if undeclared:
+            self.warned.add(("default_change", route))
+            warnings.warn(
+                _DEFAULT_CHANGE_WARNING.format(route=route, names=_shown(undeclared)),
+                FutureWarning,
+                stacklevel=2,
             )
-        return _request_credentials(request, known[1])
 
     def _keys_caller(self, header: str) -> bool:
         """Whether the key tells apart the callers that ``header`` identifies.
@@ -917,7 +1032,7 @@ class _Route:
         # HEAD reads the entry of the GET (#253), whichever builder made
         # the key.
         cache_key = _append_key_components(
-            _build_key(self.key_builder, _as_get(req) if req.method == "HEAD" else req),
+            self._key(_as_get(req) if req.method == "HEAD" else req),
             _vary_components(req, self.vary_names),
         )
 

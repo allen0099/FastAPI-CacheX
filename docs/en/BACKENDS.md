@@ -95,7 +95,9 @@ memory for as long as its event loop existed.
 
 By default the cache has no size limit: entries leave only when they expire, so
 memory grows with request rate × `ttl` × body size, per worker, and a client can
-grow it on purpose by varying the query string of a cached route.
+grow it on purpose by varying the query string of a cached route
+(`key_params="auto"` stops that, see
+[Keying on the declared parameters](HTTP_CACHING.md#keying-on-the-declared-parameters)).
 `MemoryBackend(max_entries=10_000)` caps the number of entries: storing one more
 evicts the least recently used entry, expired or not (a read hit and every
 write count as a use). A live key under `lock:`, where a held `CacheLock`

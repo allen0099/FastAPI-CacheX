@@ -312,6 +312,7 @@ async def test_head_never_makes_others_wait(
     assert _IN_FLIGHT == {}
 
 
+@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 async def test_different_keys_do_not_wait_on_each_other(
     client_for: Callable[[FastAPI], httpx.AsyncClient], waiters: Waiters
 ) -> None:

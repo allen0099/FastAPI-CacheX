@@ -19,6 +19,7 @@ FastAPI-CacheX 應用程式承接真實流量之前要確認的事項。每一�
 
 ## 負載與中斷 {#load-and-outages}
 
+- [ ] **公開路由只以宣告的參數作為快取鍵。** 預設情況下，每個多帶一個隨機查詢參數的請求都會得到自己的項目，用戶端因此能無限撐大快取；`key_params="auto"` 只以路由宣告的參數作為快取鍵（[只以宣告的參數作為快取鍵](HTTP_CACHING.md#keying-on-the-declared-parameters)）。
 - [ ] **合併昂貴路由的未命中。** `coalesce=True` 讓同時發生的未命中在每個 worker 中每個鍵只執行一次 handler，後端中斷時也是如此；`coalesce="distributed"` 則是跨 worker 只執行一次（[同時發生的未命中](HTTP_CACHING.md#concurrent-misses)）。
 - [ ] **決定 handler 失敗或變慢時路由要怎麼回應。** `serve_stale` 會繼續以過期的項目回應（[提供過期的回應](HTTP_CACHING.md#serving-stale-responses)）。
 - [ ] **選擇 `fail_open`。** 預設情況下，`@cache` 中的後端錯誤會被記錄，請求不經快取照常執行；`fail_open=False` 則讓它成為錯誤（[後端發生錯誤時](HTTP_CACHING.md#when-the-backend-fails)）。

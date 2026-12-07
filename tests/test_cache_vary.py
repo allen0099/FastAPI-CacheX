@@ -100,6 +100,7 @@ async def test_vary_components_follow_a_custom_key_builder() -> None:
     ]
 
 
+@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 async def test_clear_path_clears_every_variant() -> None:
     client, _ = _app(vary=["Accept-Language"])
     for lang in ("de", "en", "fr"):

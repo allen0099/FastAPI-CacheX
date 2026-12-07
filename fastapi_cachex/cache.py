@@ -28,6 +28,8 @@ from ._invalidation import invalidate_tags
 from ._key_builders import _resolve_key_builder
 from ._key_builders import build_cache_key
 from ._key_builders import default_key_builder
+from ._key_params import KeyParams
+from ._key_params import _check_key_params
 from ._params import _wrapper_params
 from ._rendering import AsyncResponseCallable
 from ._rendering import HandlerCallable
@@ -87,6 +89,7 @@ def cache(
     cache_authorized: bool = False,
     vary: Vary | None = None,
     sort_query: bool | None = None,
+    key_params: KeyParams = None,
     coalesce: bool | Literal["distributed"] = False,
     debug_header: bool = False,
     client_cache_control: _ClientCacheControl = False,
@@ -236,6 +239,41 @@ def cache(
             is (``build_cache_key()`` sorts unless told otherwise), and
             passing ``sort_query`` with one is rejected. Pass the same value
             to ``invalidate()``.
+        key_params: Which query parameters the key holds. FastAPI ignores
+            the ones a route does not declare, so by default every request
+            with a random extra parameter (``?_=<random>``) gets an entry of
+            its own, and an anonymous client can grow the cache without
+            bound. ``"auto"`` keys on the parameters the route declares,
+            anywhere in its dependency tree (the handler's, its
+            dependencies', the router's and the app's ``dependencies=``),
+            plus the name an ``APIKeyQuery`` reads. An ``int``, an ``Enum``
+            or ``Literal`` of ``int`` values, and a ``list`` or ``Sequence``
+            of them is validated and written in decimal (``page=04`` as
+            ``page=4``); every other value (``str``, ``float``, ``bool``,
+            ``datetime``, ``UUID``, ``set``, unions, ...) is keyed as sent,
+            since clients spell those in more than one way. A repeated
+            scalar is keyed on its last value. A parameter the request does
+            not send is left out, so a request sending each declared
+            parameter once, every ``int`` in plain decimal, gets the same key
+            as without ``key_params``, and ``invalidate()`` needs nothing
+            more. A name declared twice with different types is keyed on its
+            values as sent. A route using a query parameter model or an
+            ``AliasPath``, or any route while ``dependency_overrides`` is
+            set, keys on the whole query string instead, logged at
+            ``WARNING`` once per route (a list too, except for a model
+            without ``extra="allow"``). A
+            list of names keys on those: the route's declared parameters
+            must all be in it (``CacheXError`` at request time otherwise),
+            and a listed name the route does not declare, read by the handler
+            from ``request.query_params``, is keyed on every value as sent.
+            ``"query"`` keys on the whole query string, as without
+            ``key_params``. Header and cookie parameters are never keyed
+            here: use ``vary``. Only the default key builder reads it, so it
+            is rejected with ``key_builder``, and ``"auto"`` or a list is
+            rejected with ``sort_query``. Without ``key_params``, the first
+            request that sends a parameter the route does not declare emits
+            a ``FutureWarning`` once per route: from 0.8.0 the default is
+            ``"auto"``.
         coalesce: Run the handler once for concurrent misses of one key in
             this process. The first request to miss renders as usual; requests
             that miss the same key meanwhile wait for it to answer, then read
@@ -322,12 +360,16 @@ def cache(
             list of header field names (a single string is rejected), if
             ``sort_query`` is not a ``bool`` or is passed with
             ``key_builder``, if ``key_builder`` is an ``async`` callable, if
+            ``key_params`` is not ``"auto"``, ``"query"`` or an iterable of
+            names, is passed with ``key_builder``, or is ``"auto"`` or a list
+            passed with ``sort_query``, if
             ``coalesce`` is not a ``bool`` or ``"distributed"``, or is set
             without a positive
             ``ttl`` or with ``private`` or ``no_cache``, or if
             ``debug_header`` is not a ``bool``.
             At request time, if
-            ``key_builder`` returns anything but a ``str``.
+            ``key_builder`` returns anything but a ``str``, or if a
+            ``key_params`` list leaves out a parameter the route declares.
 
     Without ``ttl`` or any directive (a bare ``@cache()``), nothing is stored
     and the decorator has no ``Cache-Control`` of its own: it adds an ETag,
@@ -339,6 +381,9 @@ def cache(
         UserWarning: When the decorator is applied, if ``vary`` lists
             ``Cookie``, or if ``no_store`` is combined with another caching
             argument it overrides.
+        FutureWarning: Once per route, at the first request that sends a
+            query parameter the route does not declare, when neither
+            ``key_params``, ``key_builder`` nor ``sort_query`` is passed.
     """
     # Checked when `@cache(...)` is evaluated, which is at decoration time
     # too; the route built below sees the whole seconds.
@@ -367,6 +412,11 @@ def cache(
         )
         vary_names = _validate_vary(vary)
         builder = _resolve_key_builder(key_builder, sort_query)
+        checked_key_params = _check_key_params(
+            key_params,
+            key_builder_set=key_builder is not None,
+            sort_query_set=sort_query is not None,
+        )
         route_tags = _check_tags(tags)
         # A normaliser bounds the entries, which is what the warning is about.
         if any(
@@ -449,6 +499,12 @@ def cache(
             tags=route_tags,
             key_builder=builder,
             default_key=key_builder is None,
+            key_params=checked_key_params,
+            warn_default_change=(
+                checked_key_params is None
+                and key_builder is None
+                and sort_query is None
+            ),
             vary_names=vary_names,
             cache_control=cache_control,
             # `no_cache` leaves the scope out of the header, so it is added.

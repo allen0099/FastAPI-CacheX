@@ -398,6 +398,58 @@ app.add_middleware(
 )
 ```
 
+### 只以宣告的參數作為快取鍵 {#keying-on-the-declared-parameters}
+
+FastAPI 會忽略路由沒有宣告的查詢參數，但預設的快取鍵包含整個查詢字串。因此每個多帶一個參數的請求（`?_=<random>`）都會得到自己的項目，並為了填入它而執行 handler，匿名用戶端就能無限撐大公開路由的快取。`MemoryBackend(max_entries=...)` 能限制記憶體用量，但這些項目會把有用的項目擠出去。`key_params="auto"` 改以路由宣告的參數組成快取鍵：
+
+```python
+@app.get("/items")
+@cache(ttl=300, key_params="auto")
+async def items(category: str = "all", page: int = 1): ...
+```
+
+`?category=books&page=04&_=1739` 與 `?page=4&category=books` 現在共用 `?category=books&page=4` 的項目。
+
+「宣告」指的是路由依賴項樹中的任何位置：handler 自己的參數、它的依賴項及其依賴項的參數，以及路由、router、`include_router()` 與應用程式的 `dependencies=`。`APIKeyQuery` 讀取的名稱也會放進快取鍵，因此持有不同金鑰的呼叫者仍各有自己的項目。`int` 會寫成十進位，因此 `04`、`+4` 與 `4` 共用同一筆項目；值為 `int` 的 `Enum` 或 `Literal` 也一樣，它們的 `list`、`tuple[int, ...]` 或 `Sequence` 則依送出的順序逐一這樣寫。無法通過宣告驗證的值以送出的原樣放進快取鍵。
+
+其他值一律以送出的原樣放進快取鍵：`str`、`float`、`bool`、`Decimal`、`UUID`、`datetime`、值為 `str` 的 `Enum`、`set`、union、型別別名、`int` 的子類別等。用戶端會用不同的寫法送出這些值（`1` 與 `1.0`、`1` 與 `true`、時區寫成 `Z` 或 `+00:00`、大寫的 UUID、set 的順序），驗證器也會改寫它們（`to_lower`、不分大小寫的 `Enum`）。若統一寫法，這類請求得到的快取鍵就會與不設 `key_params` 時不同，照著用戶端寫法呼叫的 `invalidate_path()` 會找不到項目，甚至會把 handler 區分開的值合併（union 中的 `"1"` 與 `1`）。用戶端仍可改變它們的寫法（`1.0`、`1.00` 等）來產生新項目，與任何 `str` 參數相同。
+
+重複出現的單值參數以最後一個值作為快取鍵，也就是 FastAPI 使用的那個。有 `validation_alias` 的參數，會以它可能被讀取的每個名稱放進快取鍵。同一個名稱在兩處宣告成不同型別或限制條件（handler 中的 `page: int`、依賴項中的 `page: str`）時，會以送出的值原樣放進快取鍵，因為其中一處的寫法可能把另一處區分開的值合併。請求沒有送出的參數不會放進快取鍵，而不是以預設值代替；參數會依名稱排序，排法與 `sort_query` 相同。因此每個已宣告參數只送一次、`int` 都是一般十進位寫法、且沒有其他參數的請求，得到的快取鍵與不設 `key_params` 時相同。失效時建立的也是這個鍵，所以 `invalidate()` 與 `invalidate_path()` 不需要新參數：只傳入已宣告的參數（`"page": 4`，不是 `"04"`）：
+
+```python
+await invalidate_path(request, "/items", query={"category": "books", "page": 4})
+```
+
+不會放進快取鍵的：
+
+- 標頭與 cookie 參數，和以前一樣：把回應依賴的標頭列在 [`vary`](#varying-on-request-headers)。
+- 路徑參數：路徑以送出的樣子放進快取鍵，所以 `/items/04` 與 `/items/4` 仍是兩筆項目（[#696](https://github.com/allen0099/FastAPI-CacheX/issues/696)）。
+- handler 沒有宣告、而是從 `request.query_params` 讀取的參數。請宣告它，或把它列出來（見下文）。
+
+使用查詢參數模型（`Annotated[Filters, Query()]`）的路由會改以整個查詢字串作為快取鍵，並記錄一次 `WARNING` 說明；列出模型的欄位，就只以它們作為快取鍵，除非模型允許額外欄位（`extra="allow"`），因為它會讀取沒人宣告的名稱。使用 `validation_alias=AliasPath(...)` 的路由也這樣做；應用程式設定了 `dependency_overrides` 時，每個路由也都這樣做，因為實際執行的依賴項不是路由宣告的那些。這三種情況下，名稱清單也會改以整個查詢字串作為快取鍵。
+
+名稱清單則以清單中的參數作為快取鍵：`key_params=["category", "page"]`。清單必須包含路由宣告的每個參數，否則第一個走到快取的請求就會拋出 `CacheXError`，所以清單不會落後於路由。清單中有、但路由沒有宣告的名稱，會以送出的每個值原樣放進快取鍵，供從 `request.query_params` 讀取它的 handler 使用。
+
+`key_params="query"` 以整個查詢字串作為快取鍵，與 0.7 中沒有 `key_params` 的路由相同。`key_params` 只套用於預設的 key builder，因此與 `key_builder` 一起使用會被拒絕，而 `sort_query` 只能搭配 `"query"`。
+
+#### 0.8.0 起的預設 {#key-params-default}
+
+0.8.0 起，沒有 `key_params` 的 `@cache` 等同 `key_params="auto"`（[#697](https://github.com/allen0099/FastAPI-CacheX/issues/697)）。只送出已宣告參數的請求不受影響。對於送出路由未宣告參數的請求，0.7.5 起每個路由會發出一次 `FutureWarning`：
+
+```
+FutureWarning: fastapi-cachex 0.8.0 will key @cache routes on the query parameters they declare (key_params="auto"). /items was sent '_', which it does not declare: ...
+```
+
+如果沒有任何程式讀取那個參數（防快取用的亂數、追蹤標記），共用項目正是你要的：現在就傳入 `key_params="auto"`。如果 handler 或依賴項從 `request.query_params` 讀取它，請宣告它，或傳入 `key_params="query"` 保留目前的快取鍵。設了 `key_builder` 或 `sort_query` 的路由不會發出警告，在 0.8.0 也保留原本的快取鍵。把警告視為錯誤的測試套件，在決定之前可以先忽略這一則：
+
+```toml
+[tool.pytest.ini_options]
+filterwarnings = [
+    "error",
+    "ignore:fastapi-cachex 0.8.0 will key:FutureWarning",
+]
+```
+
 ### 在鍵中加入其他段 {#adding-components-to-the-key}
 
 需要多一個維度（使用者 ID、租戶、語系）的自訂 `key_builder`，應呼叫 `build_cache_key(request, *components)`，而不是自行重組格式。不傳入任何段時，它回傳的正是預設的鍵；每個段會附加在查詢字串之後：

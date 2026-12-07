@@ -59,6 +59,7 @@ def test_the_cached_get_is_dropped(path: str) -> None:
     assert client.get(path).headers["X-Cache"] == "MISS"
 
 
+@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 def test_only_the_entry_for_that_query_is_dropped() -> None:
     app, _ = make_app()
     client = TestClient(app)
@@ -71,6 +72,7 @@ def test_only_the_entry_for_that_query_is_dropped() -> None:
     assert client.get("/items/1").headers["X-Cache"] == "HIT"
 
 
+@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 @pytest.mark.parametrize(
     "call",
     [

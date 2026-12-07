@@ -808,6 +808,117 @@ app.add_middleware(
 )
 ```
 
+### Keying on the declared parameters {#keying-on-the-declared-parameters}
+
+FastAPI ignores the query parameters a route does not declare, but the default
+key holds the whole query string. Every request with an extra parameter
+(`?_=<random>`) therefore gets an entry of its own, and runs the handler to fill
+it, so an anonymous client can grow the cache of a public route without bound.
+`MemoryBackend(max_entries=...)` bounds the memory, but then those entries push
+out the useful ones. `key_params="auto"` keys on the parameters the route
+declares instead:
+
+```python
+@app.get("/items")
+@cache(ttl=300, key_params="auto")
+async def items(category: str = "all", page: int = 1): ...
+```
+
+`?category=books&page=04&_=1739` and `?page=4&category=books` now share the
+entry of `?category=books&page=4`.
+
+"Declared" means anywhere in the route's dependency tree: the handler's own
+parameters, those of its dependencies and of theirs, and the route's, the
+router's, `include_router()`'s and the app's `dependencies=`. The name an
+`APIKeyQuery` reads is keyed too, so callers with different keys keep their own
+entries. An `int` is written in decimal, so `04`, `+4` and `4` share an entry;
+so is the value of an `Enum` or `Literal` of `int` values, and each value of a
+`list`, `tuple[int, ...]` or `Sequence` of them, in the order sent. A value that
+does not validate as its declaration is keyed as sent.
+
+Every other value is keyed as sent: `str`, `float`, `bool`, `Decimal`, `UUID`,
+`datetime`, an `Enum` of `str` values, a `set`, a union, a type alias, an `int`
+subclass and the rest. Clients spell these in more than one way (`1` and `1.0`,
+`1` and `true`, a `Z` or `+00:00` offset, a UUID in capitals, a set's order), and
+validators rewrite them (`to_lower`, a case-insensitive `Enum`). Writing them in
+one form would give a request another key than it gets without `key_params`, so
+an `invalidate_path()` that mirrors the client's spelling would miss the entry,
+or would merge values the handler tells apart (`"1"` and `1` in a union). A
+client can still respell them (`1.0`, `1.00`, ...) to get new entries, as with
+any `str` parameter.
+
+A repeated scalar parameter is keyed on its last value, the one FastAPI uses.
+A parameter with a `validation_alias` is keyed under every name it may be read
+under. A name declared twice with different types or constraints (`page: int`
+in the handler, `page: str` in a dependency) is keyed on its values as sent,
+since one declaration's form could merge values the other tells apart.
+A parameter the request does not send is left out rather than keyed on its
+default, and the parameters are sorted by name as `sort_query` sorts them. A
+request that sends each declared parameter once, every `int` in plain decimal,
+and nothing else therefore gets the same key as without `key_params`. That is
+also what invalidation builds, so `invalidate()` and `invalidate_path()` need
+nothing new: pass the declared parameters only (`"page": 4`, not `"04"`):
+
+```python
+await invalidate_path(request, "/items", query={"category": "books", "page": 4})
+```
+
+What it does not key on:
+
+- Header and cookie parameters, as before: list the ones the response depends
+  on in [`vary`](#varying-on-request-headers).
+- Path parameters: the path is keyed as sent, so `/items/04` and `/items/4` are
+  still two entries ([#696](https://github.com/allen0099/FastAPI-CacheX/issues/696)).
+- A parameter the handler reads from `request.query_params` without declaring
+  it. Declare it, or list it (below).
+
+A route with a query parameter model (`Annotated[Filters, Query()]`) keys on the
+whole query string instead, and logs a `WARNING` once saying so; list the
+model's fields to key on them alone, unless it allows extra fields
+(`extra="allow"`), which reads names no one declared. So does a route with a
+`validation_alias=AliasPath(...)`, and every route while `dependency_overrides`
+is set on its app, since the dependencies that run are then not the ones the
+route declares; in these three cases a list falls back too.
+
+A list of names keys on those: `key_params=["category", "page"]`. It must hold
+every parameter the route declares, or the first request that reaches the
+cache raises `CacheXError`,
+so the list cannot fall behind the route. A listed name the route does not
+declare is keyed on every value as sent, for a handler that reads it from
+`request.query_params`.
+
+`key_params="query"` keys on the whole query string, as a route without
+`key_params` does in 0.7. `key_params` applies to the default key builder only,
+so it is rejected with `key_builder`, and `sort_query` is accepted only with
+`"query"`.
+
+#### The default from 0.8.0 {#key-params-default}
+
+From 0.8.0, `@cache` without `key_params` behaves as `key_params="auto"`
+([#697](https://github.com/allen0099/FastAPI-CacheX/issues/697)). For a request
+that sends only declared parameters nothing changes. For one that sends a
+parameter the route does not declare, 0.7.5 and later emit a `FutureWarning`,
+once per route:
+
+```
+FutureWarning: fastapi-cachex 0.8.0 will key @cache routes on the query parameters they declare (key_params="auto"). /items was sent '_', which it does not declare: ...
+```
+
+If nothing reads that parameter (a cache buster, a tracking tag), sharing the
+entry is what you want: pass `key_params="auto"` now. If the handler or a
+dependency reads it from `request.query_params`, declare it, or pass
+`key_params="query"` to keep the current key. A route with `key_builder` or
+`sort_query` does not warn, and keeps its key in 0.8.0. A test suite that turns
+warnings into errors can ignore this one while it decides:
+
+```toml
+[tool.pytest.ini_options]
+filterwarnings = [
+    "error",
+    "ignore:fastapi-cachex 0.8.0 will key:FutureWarning",
+]
+```
+
 ### Adding components to the key
 
 A custom `key_builder` that needs one more dimension (a user ID, a tenant, a
