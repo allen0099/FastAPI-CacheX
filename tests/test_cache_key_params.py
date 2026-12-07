@@ -47,6 +47,7 @@ from fastapi_cachex._key_params import _is_sequence
 from fastapi_cachex._key_params import _Param
 from fastapi_cachex._key_params import _route_plan
 from fastapi_cachex._key_params import _same
+from fastapi_cachex._key_params import _shown
 from fastapi_cachex._key_params import _text
 from fastapi_cachex._key_params import _texts
 from fastapi_cachex.backends import MemoryBackend
@@ -859,19 +860,6 @@ def test_overriding_another_dependency_still_drops_undeclared_parameters(
     assert len(calls) == 1
 
 
-def test_overrides_do_not_hide_the_default_change_warning(
-    backend: MemoryBackend,
-) -> None:
-    app = _items_app([], key_params=None)
-    app.dependency_overrides[_int_page] = _raw_page
-
-    with pytest.warns(FutureWarning, match="fastapi-cachex 0.8.0 will key"):
-        TestClient(app).get("/items?_=1")
-
-
-# --- an explicit list --------------------------------------------------------
-
-
 def test_a_list_must_hold_every_declared_parameter(backend: MemoryBackend) -> None:
     client = TestClient(_items_app([], key_params=["category"]))
 
@@ -1083,99 +1071,25 @@ async def test_invalidate_path_drops_the_entry_of_a_messy_request(
     assert backend.cache == {}
 
 
-# --- the 0.8.0 default (#697) ------------------------------------------------
+# --- the default -------------------------------------------------------------
 
 
-def test_default_route_warns_once_about_undeclared_parameters(
+def test_a_route_without_key_params_keys_the_whole_query_and_does_not_warn(
     backend: MemoryBackend,
 ) -> None:
-    client = TestClient(_items_app([]))
+    calls: list[int] = []
+    client = TestClient(_items_app(calls))
 
-    with pytest.warns(FutureWarning, match=r"/items was sent '_', 'x'") as record:
-        client.get("/items?page=1&_=1&x=2")
-        client.get("/items?page=1&_=3")
-
-    assert len(record) == 1
-    assert 'key_params="query"' in str(record[0].message)
-    # The current key still holds them.
-    assert _queries(backend) == ["_=1&page=1&x=2", "_=3&page=1"]
-
-
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"key_params": "query"},
-        {"key_params": "auto"},
-        {"sort_query": True},
-        {"key_builder": lambda request: "k"},
-    ],
-    ids=["query", "auto", "sort_query", "key_builder"],
-)
-def test_an_explicit_choice_does_not_warn(
-    backend: MemoryBackend, options: dict[str, Any]
-) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        TestClient(_items_app([], **options)).get("/items?page=1&_=1")
+        client.get("/items?page=1&_=1")
+        client.get("/items?page=1&_=2")
+
+    assert len(calls) == 2
 
 
-def test_clean_requests_do_not_warn(backend: MemoryBackend) -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        client = TestClient(_items_app([]))
-        client.get("/items")
-        client.get("/items?page=02&category=books")
-
-
-def test_a_route_that_would_fall_back_does_not_warn(backend: MemoryBackend) -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        TestClient(_model_app([])).get("/f?tag=a&x=1")
-
-
-def test_the_warning_cuts_long_names(backend: MemoryBackend) -> None:
-    with pytest.warns(FutureWarning) as record:
-        TestClient(_items_app([])).get(f"/items?{'n' * 500}=1")
-
-    assert "'" + "n" * 40 + "...'" in str(record[0].message)
-    assert "n" * 41 not in str(record[0].message)
-
-
-def test_one_handler_warns_once_per_route(backend: MemoryBackend) -> None:
-    app = FastAPI()
-
-    async def handler() -> int:
-        return 1
-
-    cached = cache(ttl=60)(handler)
-    app.get("/a")(cached)
-    app.get("/b")(cached)
-    client = TestClient(app)
-
-    with pytest.warns(FutureWarning) as record:
-        client.get("/a?x=1")
-        client.get("/a?y=1")
-        client.get("/b?x=1")
-
-    assert [str(w.message).split(" was sent")[0][-2:] for w in record] == ["/a", "/b"]
-
-
-def test_the_warning_names_at_most_five_parameters(backend: MemoryBackend) -> None:
-    query = "&".join(f"p{i}=1" for i in range(7))
-
-    with pytest.warns(FutureWarning, match=r"'p4' and 2 more") as record:
-        TestClient(_items_app([])).get(f"/items?{query}")
-
-    assert "'p5'" not in str(record[0].message)
-
-
-def test_the_warning_shows_the_template_not_the_path(backend: MemoryBackend) -> None:
-    app = FastAPI()
-
-    @app.get("/u/{user_id}")
-    @cache(ttl=60)
-    async def u(user_id: int) -> int:
-        return user_id
-
-    with pytest.warns(FutureWarning, match=r"/u/\{user_id\} was sent"):
-        TestClient(app).get("/u/7?x=1")
+def test_shown_cuts_long_names_and_counts_the_rest() -> None:
+    assert _shown(["a" * 50]) == repr("a" * 40 + "...")
+    assert _shown([f"p{i}" for i in range(7)]) == (
+        "'p0', 'p1', 'p2', 'p3', 'p4' and 2 more"
+    )

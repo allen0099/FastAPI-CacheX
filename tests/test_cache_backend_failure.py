@@ -146,7 +146,6 @@ def test_response_over_the_memcached_item_size_is_served_unstored() -> None:
     assert response.text == body
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 @pytest.mark.parametrize(
     ("fail_get", "fail_set", "message"),
     [(True, False, "read failed"), (False, True, "write failed")],

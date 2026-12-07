@@ -432,25 +432,7 @@ await invalidate_path(request, "/items", query={"category": "books", "page": 4})
 
 名稱清單則以清單中的參數作為快取鍵：`key_params=["category", "page"]`。清單必須包含路由宣告的每個參數，否則第一個走到快取的請求就會拋出 `CacheXError`，所以清單不會落後於路由。清單中有、但路由沒有宣告的名稱，會以送出的每個值原樣放進快取鍵，供從 `request.query_params` 讀取它的 handler 使用。
 
-`key_params="query"` 以整個查詢字串作為快取鍵，與 0.7 中沒有 `key_params` 的路由相同。`key_params` 只套用於預設的 key builder，因此與 `key_builder` 一起使用會被拒絕，而 `sort_query` 只能搭配 `"query"`。
-
-#### 0.8.0 起的預設 {#key-params-default}
-
-0.8.0 起，沒有 `key_params` 的 `@cache` 等同 `key_params="auto"`（[#697](https://github.com/allen0099/FastAPI-CacheX/issues/697)）。每個已宣告參數只送一次、`int` 都是一般十進位寫法的請求，快取鍵不變。`?page=04` 與 `?page=1&page=2` 會得到 `?page=4` 與 `?page=2` 的快取鍵，影響的只是照這種寫法呼叫的 `invalidate_path()` 對到哪一筆。對於送出路由未宣告參數的請求，0.7.5 起每個路由會發出一次 `FutureWarning`：
-
-```
-FutureWarning: fastapi-cachex 0.8.0 will key @cache routes on the query parameters they declare (key_params="auto"). /items was sent '_', which it does not declare: ...
-```
-
-如果沒有任何程式讀取那個參數（防快取用的亂數、追蹤標記），共用項目正是你要的：現在就傳入 `key_params="auto"`。如果 handler 或依賴項讀取它（`request.query_params`、`request.url`），請宣告它，或傳入 `key_params="query"` 保留目前的快取鍵。設了 `key_builder` 或 `sort_query` 的路由不會發出警告，在 0.8.0 也保留原本的快取鍵。把警告視為錯誤的測試套件，在決定之前可以先忽略這一則：
-
-```toml
-[tool.pytest.ini_options]
-filterwarnings = [
-    "error",
-    "ignore:fastapi-cachex 0.8.0 will key:FutureWarning",
-]
-```
+`key_params="query"` 以整個查詢字串作為快取鍵，與沒有 `key_params` 的路由相同。這也一直是預設行為：`"auto"` 需要逐一路由選用，因為 handler 若把沒宣告的參數反射到回應中，沒有它時只影響送出請求的那個用戶端，有了它就會影響所有用戶端。啟用前請先檢查每個路由。`key_params` 只套用於預設的 key builder，因此與 `key_builder` 一起使用會被拒絕，而 `sort_query` 只能搭配 `"query"`。
 
 ### 在鍵中加入其他段 {#adding-components-to-the-key}
 

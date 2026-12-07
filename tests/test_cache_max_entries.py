@@ -1,6 +1,5 @@
 """`@cache` on a `MemoryBackend(max_entries=...)` stays within the limit (#242)."""
 
-import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -9,7 +8,6 @@ from fastapi_cachex import cache
 from fastapi_cachex.backends import MemoryBackend
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 def test_client_chosen_query_strings_cannot_grow_the_cache_past_the_limit() -> None:
     backend = MemoryBackend(max_entries=3)
     BackendProxy.set(backend)

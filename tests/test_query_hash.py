@@ -2,7 +2,6 @@
 
 import hashlib
 
-import pytest
 from fastapi import FastAPI
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -111,7 +110,6 @@ def _app(backend: MemoryBackend) -> tuple[FastAPI, list[int]]:
     return app, calls
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 def test_long_queries_are_cached_apart_and_hit_again() -> None:
     backend = MemoryBackend()
     app, calls = _app(backend)
@@ -128,7 +126,6 @@ def test_long_queries_are_cached_apart_and_hit_again() -> None:
     )
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 def test_monitoring_shows_the_digest() -> None:
     backend = MemoryBackend()
     app, _ = _app(backend)

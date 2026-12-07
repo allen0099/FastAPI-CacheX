@@ -1,6 +1,5 @@
 """Tests for custom cache key builder functionality."""
 
-import pytest
 from fastapi import FastAPI
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -11,7 +10,6 @@ from fastapi_cachex import default_key_builder
 from fastapi_cachex.backends import MemoryBackend
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 def test_default_cache_key_builder() -> None:
     """Test that default cache key builder works as expected."""
     app = FastAPI()

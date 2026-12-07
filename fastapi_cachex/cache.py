@@ -272,10 +272,10 @@ def cache(
             ``key_params``. Header and cookie parameters are never keyed
             here: use ``vary``. Only the default key builder reads it, so it
             is rejected with ``key_builder``, and ``"auto"`` or a list is
-            rejected with ``sort_query``. Without ``key_params``, the first
-            request that sends a parameter the route does not declare emits
-            a ``FutureWarning`` once per route: from 0.8.0 the default is
-            ``"auto"``.
+            rejected with ``sort_query``. A handler that reflects undeclared
+            parameters (``request.url``, ``request.query_params``) into its
+            response must not use ``"auto"``: one client's response would be
+            served to every client.
         coalesce: Run the handler once for concurrent misses of one key in
             this process. The first request to miss renders as usual; requests
             that miss the same key meanwhile wait for it to answer, then read
@@ -383,9 +383,6 @@ def cache(
         UserWarning: When the decorator is applied, if ``vary`` lists
             ``Cookie``, or if ``no_store`` is combined with another caching
             argument it overrides.
-        FutureWarning: Once per route, at the first request that sends a
-            query parameter the route does not declare, when neither
-            ``key_params``, ``key_builder`` nor ``sort_query`` is passed.
     """
     # Checked when `@cache(...)` is evaluated, which is at decoration time
     # too; the route built below sees the whole seconds.
@@ -502,11 +499,6 @@ def cache(
             key_builder=builder,
             default_key=key_builder is None,
             key_params=checked_key_params,
-            warn_default_change=(
-                checked_key_params is None
-                and key_builder is None
-                and sort_query is None
-            ),
             vary_names=vary_names,
             cache_control=cache_control,
             # `no_cache` leaves the scope out of the header, so it is added.

@@ -66,7 +66,6 @@ def _app(
     return TestClient(app), calls
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
 @pytest.mark.parametrize("sort_query", [None, True], ids=["default", "explicit"])
 def test_reordered_parameters_share_one_entry(
@@ -81,7 +80,6 @@ def test_reordered_parameters_share_one_entry(
     assert calls == ["limit=1&q=wid"]
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
 def test_repeated_name_order_stays_distinct(sync: bool) -> None:
     client, calls = _app(sync=sync)
@@ -106,7 +104,6 @@ def test_sort_query_false_keeps_reordered_queries_apart(sync: bool) -> None:
     assert calls == ["a=1&b=2", "b=2&a=1"]
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 def test_only_parameter_order_merges() -> None:
     client, calls = _app()
 
@@ -215,7 +212,6 @@ def test_custom_key_builder_can_sort_through_build_cache_key() -> None:
     assert calls == [1]
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 async def test_invalidate_with_reordered_query_drops_the_entry() -> None:
     backend = MemoryBackend()
     BackendProxy.set(backend)
@@ -262,7 +258,6 @@ async def test_invalidate_validates_sort_query(
         await call()  # type: ignore[misc]
 
 
-@pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
 async def test_clear_path_clears_sorted_entries() -> None:
     backend = MemoryBackend()
     BackendProxy.set(backend)

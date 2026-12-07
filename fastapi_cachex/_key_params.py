@@ -126,11 +126,6 @@ class _Plan:
     fallback: str | None
     unknown: str | None = None
 
-    @property
-    def names(self) -> frozenset[str]:
-        """Every name a declared parameter is read under."""
-        return frozenset(self.params)
-
 
 def _unwrap(annotation: Any) -> Any:
     """``annotation`` without ``Annotated`` and without ``None`` in a union."""
@@ -424,12 +419,6 @@ def _missing_from_list(plan: _Plan, listed: tuple[str, ...]) -> list[str]:
     ]
 
 
-def _undeclared(query: QueryParams, plan: _Plan) -> list[str]:
-    """The names in ``query`` that no declared parameter is read under."""
-    known = plan.names
-    return [name for name in dict.fromkeys(query.keys()) if name not in known]
-
-
 def _shown(names: list[str]) -> str:
     """``names`` for a warning: quoted, at most five of at most 40 characters.
 
@@ -441,14 +430,3 @@ def _shown(names: list[str]) -> str:
     )
     more = len(names) - _MAX_NAMES_SHOWN
     return f"{shown} and {more} more" if more > 0 else shown
-
-
-_DEFAULT_CHANGE_WARNING = (
-    "fastapi-cachex 0.8.0 will key @cache routes on the query parameters they "
-    'declare (key_params="auto"). {route} was sent {names}, which it does not '
-    "declare: from 0.8.0, requests differing only in them share an entry. If "
-    "the handler or a dependency reads them (request.query_params, "
-    "request.url), declare "
-    'them or pass key_params="query" to keep the current key; pass '
-    'key_params="auto" to use the 0.8.0 key now.'
-)

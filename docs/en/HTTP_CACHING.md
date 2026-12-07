@@ -898,38 +898,12 @@ declare is keyed on every value as sent, for a handler that reads it from
 `request.query_params`.
 
 `key_params="query"` keys on the whole query string, as a route without
-`key_params` does in 0.7. `key_params` applies to the default key builder only,
+`key_params` does. That stays the default: `"auto"` is opt-in, route by route,
+because a handler that reflects an undeclared parameter into its response is a
+problem for one client without it and for every client with it. Check each
+route before turning it on. `key_params` applies to the default key builder only,
 so it is rejected with `key_builder`, and `sort_query` is accepted only with
 `"query"`.
-
-#### The default from 0.8.0 {#key-params-default}
-
-From 0.8.0, `@cache` without `key_params` behaves as `key_params="auto"`
-([#697](https://github.com/allen0099/FastAPI-CacheX/issues/697)). A request that
-sends each declared parameter once, every `int` in plain decimal, keeps its key.
-`?page=04` and `?page=1&page=2` get the key of `?page=4` and `?page=2`, which
-changes only what an `invalidate_path()` mirroring such a spelling matches. For
-a request that sends a parameter the route does not declare, 0.7.5 and later
-emit a `FutureWarning`, once per route:
-
-```
-FutureWarning: fastapi-cachex 0.8.0 will key @cache routes on the query parameters they declare (key_params="auto"). /items was sent '_', which it does not declare: ...
-```
-
-If nothing reads that parameter (a cache buster, a tracking tag), sharing the
-entry is what you want: pass `key_params="auto"` now. If the handler or a
-dependency reads it (`request.query_params`, `request.url`), declare it, or pass
-`key_params="query"` to keep the current key. A route with `key_builder` or
-`sort_query` does not warn, and keeps its key in 0.8.0. A test suite that turns
-warnings into errors can ignore this one while it decides:
-
-```toml
-[tool.pytest.ini_options]
-filterwarnings = [
-    "error",
-    "ignore:fastapi-cachex 0.8.0 will key:FutureWarning",
-]
-```
 
 ### Adding components to the key
 

@@ -106,7 +106,6 @@ class TestCachedHitsRoute:
         # Sorted, each path once.
         assert data["summary"]["cached_paths"] == ["/api/products", "/api/users"]
 
-    @pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
     def test_cached_hits_route_structure(self, app, client, setup_cache):
         """Test that cached hit records have correct structure."""
         add_routes(app, dependencies=[])

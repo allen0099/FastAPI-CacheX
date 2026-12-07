@@ -8,7 +8,6 @@ import asyncio
 import copy
 import logging
 import time
-import warnings
 from collections.abc import Callable
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -41,14 +40,12 @@ from ._coalesce import _release_refresh
 from ._coalesce import _wait_for
 from ._key_builders import _append_key_components
 from ._key_builders import _build_key
-from ._key_params import _DEFAULT_CHANGE_WARNING
 from ._key_params import _declared_query
 from ._key_params import _KeyParamsSetting
 from ._key_params import _missing_from_list
 from ._key_params import _Plan
 from ._key_params import _route_plan
 from ._key_params import _shown
-from ._key_params import _undeclared
 from ._rendering import HandlerCallable
 from ._rendering import _dependency_unshareable_reason
 from ._rendering import _render
@@ -658,17 +655,14 @@ class _Route:
 
     # "auto", "query", the listed names, or None when not passed (#695).
     key_params: _KeyParamsSetting = None
-    # Whether the route keys as 0.7 does by default, so it warns when a
-    # request would get another key from 0.8.0 on (#697).
-    warn_default_change: bool = False
 
     # `_route_credentials` and `_route_plan` per route (see `_per_route`).
     route_credentials: dict[int, tuple[object, tuple[tuple[str, str], ...]]] = field(
         default_factory=dict
     )
     route_plans: dict[int, tuple[object, _Plan]] = field(default_factory=dict)
-    # The once-per-route warnings already given: (kind, route template).
-    warned: set[tuple[str, str]] = field(default_factory=set)
+    # The route templates already warned about falling back.
+    warned: set[str] = field(default_factory=set)
 
     def _credentials(self, request: Request) -> list[tuple[str, str]]:
         """``_request_credentials`` for ``request``, with this route's API keys."""
@@ -681,14 +675,12 @@ class _Route:
         """The key of ``request`` before ``vary``: from ``key_params`` or the builder."""
         setting = self.key_params
         if setting is None or setting == "query":
-            if self.warn_default_change:
-                self._warn_default_change(request)
             return _build_key(self.key_builder, request)
         plan = self._plan(request)
         reason = plan.unknown or (plan.fallback if setting == "auto" else None)
         if reason is not None:
-            if ("fallback", self._label(request)) not in self.warned:
-                self.warned.add(("fallback", self._label(request)))
+            if self._label(request) not in self.warned:
+                self.warned.add(self._label(request))
                 logger.warning(
                     "key_params on %s cannot key on %s; keying on the whole "
                     "query string instead.",
@@ -731,25 +723,6 @@ class _Route:
             # which is in tests; memoize if that ever matters.
             return _route_plan(route, overrides)
         return _per_route(self.route_plans, request, _route_plan)
-
-    def _warn_default_change(self, request: Request) -> None:
-        """Warn once if 0.8.0's default key would leave a parameter of ``request`` out."""
-        if not request.query_params:
-            return
-        route = self._label(request)
-        if ("default_change", route) in self.warned:
-            return
-        plan = self._plan(request)
-        if plan.fallback is not None or plan.unknown is not None:
-            return
-        undeclared = _undeclared(request.query_params, plan)
-        if undeclared:
-            self.warned.add(("default_change", route))
-            warnings.warn(
-                _DEFAULT_CHANGE_WARNING.format(route=route, names=_shown(undeclared)),
-                FutureWarning,
-                stacklevel=2,
-            )
 
     def _keys_caller(self, header: str) -> bool:
         """Whether the key tells apart the callers that ``header`` identifies.

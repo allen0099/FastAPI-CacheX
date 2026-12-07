@@ -1,6 +1,5 @@
 """Tests for cache key generation and parsing."""
 
-import pytest
 from fastapi import FastAPI
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -279,7 +278,6 @@ class TestCacheKeySeparatorInComponents:
         assert key_for("/a|") == "http:v3|http|GET|h|/a%7C|"
         assert key_for("/a%7C") == "http:v3|http|GET|h|/a%257C|"
 
-    @pytest.mark.filterwarnings("ignore:fastapi-cachex 0.8.0 will key:FutureWarning")
     def test_ordinary_keys_are_unchanged(self) -> None:
         """Only components with ``|`` or ``%`` change, so existing entries still hit."""
         app = FastAPI()

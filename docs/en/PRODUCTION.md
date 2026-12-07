@@ -51,7 +51,8 @@ to the section that explains it; most are a line of configuration.
 - [ ] **Key public routes on their declared parameters.** By default every
   request with a random extra query parameter gets an entry of its own, so a
   client can grow the cache without bound; `key_params="auto"` keys on the
-  parameters the route declares
+  parameters the route declares, once you have checked that the handler does
+  not reflect undeclared ones (`request.url`) into its response
   ([Keying on the declared parameters](HTTP_CACHING.md#keying-on-the-declared-parameters)).
 - [ ] **Coalesce expensive routes.** `coalesce=True` runs the handler once per
   key in each worker for concurrent misses, also while the backend is down;
