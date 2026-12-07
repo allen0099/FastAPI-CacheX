@@ -261,11 +261,13 @@ def cache(
             is keyed on its override's parameters. A route using a query
             parameter model or an ``AliasPath`` keys on the whole query
             string instead, logged at ``WARNING`` once per route (a list
-            too, except for a model without ``extra="allow"``). A
-            list of names keys on those: the route's declared parameters
-            must all be in it (``CacheXError`` at request time otherwise),
-            and a listed name the route does not declare, read by the handler
-            from ``request.query_params``, is keyed on every value as sent.
+            too, for a model with ``extra="allow"`` or an ``AliasPath``
+            field). A parameter with a ``validation_alias`` is keyed under
+            the name FastAPI reads it by. A list of names keys on those: the
+            route's declared parameters must all be in it (``CacheXError``
+            at request time otherwise), and a listed name the route does not
+            declare, read by the handler from ``request.query_params`` or
+            ``request.url``, is keyed on every value as sent.
             ``"query"`` keys on the whole query string, as without
             ``key_params``. Header and cookie parameters are never keyed
             here: use ``vary``. Only the default key builder reads it, so it

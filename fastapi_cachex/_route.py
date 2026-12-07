@@ -725,7 +725,7 @@ class _Route:
         """
         route = _effective_route(request)
         provider = getattr(route, "dependency_overrides_provider", None)
-        overrides = getattr(provider or request.app, "dependency_overrides", None)
+        overrides = getattr(provider, "dependency_overrides", None)
         if overrides:
             # ponytail: walked on every request while overrides are set,
             # which is in tests; memoize if that ever matters.

@@ -100,12 +100,14 @@ class _Param:
     otherwise only the last, the one FastAPI uses. ``adapter`` validates
     them as the declaration does; without one the values enter the key as
     sent. ``signature`` tells two declarations of one name apart: they are
-    validated alike only when it is equal and not None.
+    validated alike only when it is equal and not None. ``choices``: the
+    names of its ``AliasChoices``, of which FastAPI reads the first sent.
     """
 
     adapter: TypeAdapter[Any] | None
     multi: bool
     signature: object = None
+    choices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -202,14 +204,15 @@ def _is_model(annotation: Any) -> bool:
 
 
 def _alias_names(alias: object, validation_alias: object) -> tuple[str, ...] | None:
-    """Every name a parameter may be read under, or None for an ``AliasPath``.
+    """The names a parameter is read under, or None for an ``AliasPath``.
 
-    The ``alias`` and every string of the ``validation_alias``
-    (``AliasChoices`` included), whichever FastAPI release reads which:
-    keying on a name it ignores costs entries, leaving out one it reads
-    would merge requests.
+    Its ``validation_alias`` (every name of an ``AliasChoices``) if it has
+    one, else its ``alias``: FastAPI reads no other, and keying a name it
+    ignores would let clients make entries at will.
     """
-    names = [alias]
+    names: list[object] = []
+    if validation_alias is None:
+        names.append(alias)
     choices = getattr(validation_alias, "choices", None)
     for choice in [validation_alias] if choices is None else choices:
         if choice is None or isinstance(choice, str):
@@ -257,31 +260,34 @@ def _declarations(field: Any) -> _Declarations:
     """
     info = field.field_info
     if _is_model(info.annotation):
-        model = _unwrap(info.annotation)
-        declarations = [
-            (
-                (
-                    name,
-                    *(_alias_names(each.alias or name, each.validation_alias) or ()),
-                ),
-                _Param(None, multi=True),
-            )
-            for name, each in model.model_fields.items()
-        ]
-        reason = f"the query parameter model {field.name!r}"
-        open_model = model.model_config.get("extra") == "allow"
-        return (
-            declarations,
-            reason,
-            reason + " with extra fields" if open_model else None,
-        )
-    names = _alias_names(field.alias, getattr(info, "validation_alias", None))
+        return _model_declarations(field.name, _unwrap(info.annotation))
+    validation_alias = getattr(info, "validation_alias", None)
+    names = _alias_names(field.alias, validation_alias)
     if names is None:
         reason = f"the AliasPath of {field.name!r}"
         return [], reason, reason
     adapter = _adapter(field) if _canonical(info.annotation) else None
-    param = _Param(adapter, _is_sequence(info.annotation), _signature(field))
+    choices = names if hasattr(validation_alias, "choices") else ()
+    param = _Param(adapter, _is_sequence(info.annotation), _signature(field), choices)
     return [(names, param)], None, None
+
+
+def _model_declarations(name: str, model: Any) -> _Declarations:
+    """A query parameter model's fields, keyed as sent; see ``_declarations``."""
+    declarations: list[tuple[tuple[str, ...], _Param]] = []
+    reason = f"the query parameter model {name!r}"
+    unknown = (
+        reason + " with extra fields"
+        if model.model_config.get("extra") == "allow"
+        else None
+    )
+    for field_name, each in model.model_fields.items():
+        names = _alias_names(each.alias or field_name, each.validation_alias)
+        if names is None:
+            unknown = f"the AliasPath of {field_name!r} in {reason}"
+            names = ()
+        declarations.append(((field_name, *names), _Param(None, multi=True)))
+    return declarations, reason, unknown
 
 
 def _overridden(dependant: Any, overrides: Mapping[Any, Any] | None) -> Any:
@@ -393,13 +399,21 @@ def _declared_query(
     """
     pairs: list[tuple[str, str]] = []
     for name, param in plan.params.items():
-        if name in query:
+        if name in query and not _read_instead(name, param, query):
             pairs.extend((name, text) for text in _texts(param, query.getlist(name)))
     for name in listed:
         if name not in plan.params and name in query:
             pairs.extend((name, value) for value in query.getlist(name))
     pairs.sort(key=itemgetter(0))
     return _bounded_query(urlencode(pairs))
+
+
+def _read_instead(name: str, param: _Param, query: QueryParams) -> bool:
+    """Whether FastAPI reads an earlier ``AliasChoices`` name than ``name``."""
+    earlier = (
+        param.choices[: param.choices.index(name)] if name in param.choices else ()
+    )
+    return any(choice in query for choice in earlier)
 
 
 def _missing_from_list(plan: _Plan, listed: tuple[str, ...]) -> list[str]:
@@ -433,7 +447,8 @@ _DEFAULT_CHANGE_WARNING = (
     "fastapi-cachex 0.8.0 will key @cache routes on the query parameters they "
     'declare (key_params="auto"). {route} was sent {names}, which it does not '
     "declare: from 0.8.0, requests differing only in them share an entry. If "
-    "the handler or a dependency reads them from request.query_params, declare "
+    "the handler or a dependency reads them (request.query_params, "
+    "request.url), declare "
     'them or pass key_params="query" to keep the current key; pass '
     'key_params="auto" to use the 0.8.0 key now.'
 )

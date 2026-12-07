@@ -30,6 +30,7 @@ from pydantic import AliasPath
 from pydantic import BaseModel
 from pydantic import ByteSize
 from pydantic import ConfigDict
+from pydantic import Field
 from pydantic import Json
 from pydantic import StringConstraints
 from pydantic import TypeAdapter
@@ -509,8 +510,13 @@ def _echo_app(
             "query=x",
             "query=y",
         ),
+        (
+            Annotated[str, Query(validation_alias=AliasChoices("q", "query"))],
+            "query=y",
+            "query=x&q=1",
+        ),
     ],
-    ids=["deque", "union with a list", "AliasChoices"],
+    ids=["deque", "union with a list", "AliasChoices", "AliasChoices both sent"],
 )
 def test_requests_the_handler_tells_apart_get_their_own_entries(
     backend: MemoryBackend, annotation: Any, first: str, second: str
@@ -642,6 +648,94 @@ def test_a_list_on_a_model_with_extra_fields_keys_on_the_whole_query(
 
 def _r_dep(r: int = 0) -> int:
     return r
+
+
+class _Pathed(BaseModel):
+    first: str = Field("", validation_alias=AliasPath("tags", 0))
+
+
+def test_a_list_on_a_model_with_an_alias_path_keys_on_the_whole_query(
+    backend: MemoryBackend,
+) -> None:
+    calls: list[int] = []
+    app = FastAPI()
+
+    @app.get("/m")
+    @cache(ttl=60, key_params=["first"])
+    async def m(model: Annotated[_Pathed, Query()]) -> str:
+        calls.append(1)
+        return model.first
+
+    client = TestClient(app)
+
+    assert client.get("/m?tags=a&tags=x").json() == "a"
+    assert client.get("/m?tags=b&tags=x").json() == "b"
+    assert len(calls) == 2
+
+
+def test_names_fastapi_does_not_read_are_not_keyed(backend: MemoryBackend) -> None:
+    """The name of a parameter read under its ``validation_alias`` is ignored."""
+    calls: list[int] = []
+    app = FastAPI()
+
+    @app.get("/v")
+    @cache(ttl=60, key_params="auto")
+    async def v(page: Annotated[int, Query(validation_alias="p")] = 1) -> int:
+        calls.append(1)
+        return page
+
+    client = TestClient(app)
+    for junk in range(3):
+        assert client.get(f"/v?page=x{junk}").json() == 1
+    assert client.get("/v?p=2").json() == 2
+
+    assert len(calls) == 2
+
+
+def test_later_alias_choices_are_not_keyed_when_an_earlier_one_is_sent(
+    backend: MemoryBackend,
+) -> None:
+    calls: list[int] = []
+    app = FastAPI()
+
+    @app.get("/c")
+    @cache(ttl=60, key_params="auto")
+    async def c(
+        q: Annotated[str, Query(validation_alias=AliasChoices("q", "query"))],
+    ) -> str:
+        calls.append(1)
+        return q
+
+    client = TestClient(app)
+    first = client.get("/c?q=1&query=a")
+    if first.status_code == 422:
+        pytest.skip("this FastAPI release does not read AliasChoices")
+
+    assert first.json() == client.get("/c?q=1&query=b").json() == "1"
+    assert len(calls) == 1
+
+
+def test_overrides_fastapi_does_not_apply_are_not_keyed(backend: MemoryBackend) -> None:
+    """A bare router mounted on an app has no overrides provider."""
+    calls: list[int] = []
+    main, router = FastAPI(), APIRouter()
+
+    def original(p: int = 0) -> int:
+        return p
+
+    @router.get("/h")
+    @cache(ttl=60, key_params="auto")
+    async def h(value: Annotated[int, Depends(original)]) -> int:
+        calls.append(1)
+        return value
+
+    main.mount("/m", router)
+    main.dependency_overrides[original] = _r_dep
+    client = TestClient(main)
+
+    assert client.get("/m/h?p=1").json() == 1
+    assert client.get("/m/h?p=2").json() == 2
+    assert len(calls) == 2
 
 
 def test_a_list_must_hold_the_parameters_of_overrides(
@@ -903,8 +997,8 @@ def test_a_type_pydantic_cannot_validate_gets_no_adapter() -> None:
 
 def test_alias_names() -> None:
     assert _alias_names("a", None) == ("a",)
-    assert _alias_names("a", "b") == ("a", "b")
-    assert _alias_names("a", AliasChoices("b", "a", "c")) == ("a", "b", "c")
+    assert _alias_names("a", "b") == ("b",)
+    assert _alias_names("a", AliasChoices("b", "a", "c")) == ("b", "a", "c")
     assert _alias_names("a", AliasPath("b", 0)) is None
     assert _alias_names("a", AliasChoices("b", AliasPath("c"))) is None
 

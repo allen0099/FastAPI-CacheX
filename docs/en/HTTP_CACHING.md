@@ -848,8 +848,9 @@ client can still respell them (`1.0`, `1.00`, ...) to get new entries, as with
 any `str` parameter.
 
 A repeated scalar parameter is keyed on its last value, the one FastAPI uses.
-A parameter with a `validation_alias` is keyed under every name it may be read
-under. A name declared twice with different types or constraints (`page: int`
+A parameter with a `validation_alias` is keyed under that name only, as FastAPI
+reads no other; with `AliasChoices`, under the first of its names the request
+sends. A name declared twice with different types or constraints (`page: int`
 in the handler, `page: str` in a dependency) is keyed on its values as sent,
 since one declaration's form could merge values the other tells apart.
 A parameter the request does not send is left out rather than keyed on its
@@ -869,14 +870,20 @@ What it does not key on:
   on in [`vary`](#varying-on-request-headers).
 - Path parameters: the path is keyed as sent, so `/items/04` and `/items/4` are
   still two entries ([#696](https://github.com/allen0099/FastAPI-CacheX/issues/696)).
-- A parameter the handler reads from `request.query_params` without declaring
-  it. Declare it, or list it (below).
+- A parameter the handler reads without declaring it: from
+  `request.query_params`, `request.url` (`str(request.url)`,
+  `include_query_params()`, `replace_query_params()`, a link built from it) or
+  the raw query string. Declare it, or list it (below); otherwise the response
+  to one client's `?utm=<anything>` is served to every client.
 
 A route with a query parameter model (`Annotated[Filters, Query()]`) keys on the
 whole query string instead, and logs a `WARNING` once saying so; list the
 model's fields to key on them alone, unless it allows extra fields
-(`extra="allow"`), which reads names no one declared. So does a route with a
-`validation_alias=AliasPath(...)`, and in both cases a list falls back too.
+(`extra="allow"`) or a field has an `AliasPath`, which read names no one
+declared. So does a route with a `validation_alias=AliasPath(...)`, and in all
+these cases a list falls back too. A model validator that reads other names
+(a `mode="before"` validator mapping `search` to `q`) is not seen: list those
+names too.
 
 While `app.dependency_overrides` replaces a dependency, as in tests, the
 parameters of the override are keyed instead of the original's, as FastAPI
@@ -898,10 +905,12 @@ so it is rejected with `key_builder`, and `sort_query` is accepted only with
 #### The default from 0.8.0 {#key-params-default}
 
 From 0.8.0, `@cache` without `key_params` behaves as `key_params="auto"`
-([#697](https://github.com/allen0099/FastAPI-CacheX/issues/697)). For a request
-that sends only declared parameters nothing changes. For one that sends a
-parameter the route does not declare, 0.7.5 and later emit a `FutureWarning`,
-once per route:
+([#697](https://github.com/allen0099/FastAPI-CacheX/issues/697)). A request that
+sends each declared parameter once, every `int` in plain decimal, keeps its key.
+`?page=04` and `?page=1&page=2` get the key of `?page=4` and `?page=2`, which
+changes only what an `invalidate_path()` mirroring such a spelling matches. For
+a request that sends a parameter the route does not declare, 0.7.5 and later
+emit a `FutureWarning`, once per route:
 
 ```
 FutureWarning: fastapi-cachex 0.8.0 will key @cache routes on the query parameters they declare (key_params="auto"). /items was sent '_', which it does not declare: ...
@@ -909,7 +918,7 @@ FutureWarning: fastapi-cachex 0.8.0 will key @cache routes on the query paramete
 
 If nothing reads that parameter (a cache buster, a tracking tag), sharing the
 entry is what you want: pass `key_params="auto"` now. If the handler or a
-dependency reads it from `request.query_params`, declare it, or pass
+dependency reads it (`request.query_params`, `request.url`), declare it, or pass
 `key_params="query"` to keep the current key. A route with `key_builder` or
 `sort_query` does not warn, and keeps its key in 0.8.0. A test suite that turns
 warnings into errors can ignore this one while it decides:
