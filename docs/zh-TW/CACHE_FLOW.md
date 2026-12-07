@@ -71,7 +71,7 @@ cache_key = "|".join(
         escape_key_component(request.url.scheme),  # "http" or "https"
         escape_key_component(request.method),
         escape_key_component(host),  # Host 標頭，已正規化（見下文）
-        escape_key_component(request.url.path),
+        escape_key_component(request.scope["path"]),  # 解碼後的路徑
         query,
     ]
 )

@@ -6,6 +6,7 @@ and nowhere else.
 """
 
 import hashlib
+import re
 from dataclasses import dataclass
 from dataclasses import field
 from operator import itemgetter
@@ -25,6 +26,21 @@ _MIN_PARTS = 6
 
 # The port a scheme implies when the Host header names none.
 _DEFAULT_PORTS = {"http": "80", "https": "443", "ws": "80", "wss": "443"}
+
+# What `request.url.path` writes for a `?`, `#` or `\` of the decoded path on
+# current Starlette (#637): a caller passing a path in that form means them.
+_URL_PATH_ESCAPES = re.compile("%(3F|23|5C)")
+_URL_PATH_ESCAPE = re.compile("%(?:3F|23|5C)")
+
+
+def _decoded_path(path: str) -> str:
+    """``path`` with ``request.url.path``'s ``%3F``, ``%23`` and ``%5C`` decoded.
+
+    So a path written as ``request.url.path`` shows it names the decoded path
+    the key holds. Any other ``%`` is taken as it is.
+    """
+    return _URL_PATH_ESCAPES.sub(lambda match: chr(int(match.group(1), 16)), path)
+
 
 # A query component longer than this many bytes is stored as its digest.
 _QUERY_HASH_THRESHOLD = 200
@@ -132,7 +148,10 @@ class CacheKey:
     one component per ``extra`` item. The leading ``FORMAT_TAG`` names the key
     format; a later format gets another tag, so its keys never collide with
     these and ``clear_pattern(f"{CacheKey.FORMAT_TAG}|*")`` removes every key
-    of this one. ``scheme`` (keyword-only), ``method``, ``host``, ``path`` and every
+    of this one. ``path`` is the decoded path the router matched
+    (``scope["path"]``), not ``request.url.path``, which writes some
+    characters in a way two different paths can share (#637). ``scheme``
+    (keyword-only), ``method``, ``host``, ``path`` and every
     ``extra`` item hold the plain text and are percent-encoded by ``to_str()``
     (see ``escape_key_component``), so a client-controlled value cannot
     contain the separator; a method token may contain ``|``. ``query`` is
@@ -189,7 +208,7 @@ class CacheKey:
             scheme=_scheme_component(request),
             method=request.method,
             host=_host_component(request),
-            path=request.url.path,
+            path=request.scope["path"],
             query=_query_component(request, sort_query),
             extra=tuple(_component_text(component) for component in components),
         )
@@ -240,12 +259,15 @@ class CacheKey:
     def is_for_path(key: str, path: str, include_params: bool) -> bool:
         """Whether ``key`` is an HTTP key for ``path``, as ``clear_path`` matches.
 
-        Without ``include_params`` only a key with an empty query matches.
+        ``path`` is the decoded path, as the handler sees it; ``%3F``,
+        ``%23`` and ``%5C``, as ``request.url.path`` writes ``?``, ``#`` and a
+        backslash, match those characters as well as themselves. Without ``include_params`` only
+        a key with an empty query matches.
         """
         parsed = CacheKey.parse(key)
         return (
             parsed is not None
-            and parsed.path == path
+            and parsed.path in {path, _decoded_path(path)}
             and (include_params or not parsed.query)
         )
 
@@ -259,7 +281,11 @@ class CacheKey:
         compare ``path`` to keep only the right ones. Backends put their own
         ``key_prefix`` in front.
         """
-        escaped = escape_glob(escape_key_component(path))
+        # Either reading of a "%3F", "%23" or "%5C" (see `_decoded_path`).
+        escaped = "*".join(
+            escape_glob(escape_key_component(piece))
+            for piece in _URL_PATH_ESCAPE.split(path)
+        )
         sep = CACHE_KEY_SEPARATOR
         tag = escape_glob(CacheKey.FORMAT_TAG)
         return f"{tag}{sep}*{sep}*{sep}*{sep}{escaped}{sep}*"

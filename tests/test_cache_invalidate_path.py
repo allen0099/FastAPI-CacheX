@@ -232,12 +232,14 @@ async def _store(request: Request, **key_options: bool) -> None:
         ("/items/a%41", "/items/a%41"),
         ("/items/a b", "/items/a b"),
         ("/items/a#b", "/items/a#b"),
-        # However this Starlette writes a literal "?" (newer ones: "%3F").
-        ("/items/a?b", None),
+        ("/items/a#b", "/items/a%23b"),
+        # A "?" starts the query, so a literal one is written as current
+        # Starlette's `request.url.path` writes it, on every Starlette (#637).
+        ("/items/a?b", "/items/a%3Fb"),
     ],
 )
 async def test_the_path_is_the_decoded_one_the_handler_sees(
-    served: str, given: str | None
+    served: str, given: str
 ) -> None:
     """`TestClient` decodes twice and hides this, so the scopes are built here.
 
@@ -247,8 +249,7 @@ async def test_the_path_is_the_decoded_one_the_handler_sees(
     cached = Request(_scope("GET", served))
     await _store(cached)
 
-    path = cached.url.path if given is None else given
-    assert await invalidate_path(Request(_scope("PUT", "/other")), path) is True
+    assert await invalidate_path(Request(_scope("PUT", "/other")), given) is True
 
 
 async def test_sort_query_is_passed_on() -> None:

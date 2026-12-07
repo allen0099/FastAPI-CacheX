@@ -15,6 +15,7 @@ from ._key_builders import _resolve_key_builder
 from ._vary import Vary
 from ._vary import _validate_vary
 from ._vary import _vary_components
+from .cache_key import _decoded_path
 from .events import _emit
 from .exceptions import BackendNotFoundError
 from .exceptions import CacheXError
@@ -199,13 +200,16 @@ async def invalidate_path(
             replaced; everything else in its scope (host, scheme, headers,
             and also ``path_params`` and ``state``, which a custom
             ``key_builder`` may read) stays the caller's.
-        path: The path of the cached request as its handler sees it in
-            ``request.url.path``: already percent-decoded, so build it from
-            the decoded values (``f"/items/{item_id}"``), and with the prefix
-            of a mounted app included. It may carry a query string
-            (``"/items?page=2"``), so a literal ``?`` inside the path is
-            written as ``request.url.path`` writes it (``%3F`` on current
-            Starlette).
+        path: The path of the cached request as its handler sees it:
+            already percent-decoded, so build it from the decoded values
+            (``f"/items/{item_id}"``), and with the prefix of a mounted app
+            included. It may carry a query string (``"/items?page=2"``), so
+            a literal ``?`` inside the path is written ``%3F``, as current
+            Starlette's ``request.url.path`` writes it; ``%23`` and ``%5C``
+            likewise stand for ``#`` and a backslash. Each of the three
+            also stands for itself, and the entries of both readings are
+            deleted. Any other ``%`` is literal: pass ``"/files/100%"`` for
+            the decoded path ``/files/100%``.
         key_builder: As for ``invalidate()``.
         vary: As for ``invalidate()``.
         query: The query of the cached request, when it is not part of
@@ -237,15 +241,19 @@ async def invalidate_path(
         query_string = query.removeprefix("?")
     else:
         query_string = urlencode(query, doseq=True)
-    scope = {
-        **request.scope,
-        "method": "GET",
-        # Taken as it is: the caller builds it from decoded values, and
-        # decoding again would turn a literal "%25" into "%".
-        "path": path,
-        "raw_path": None,  # the caller's would name another path
-        "query_string": query_string.encode("utf-8"),
-    }
-    return await invalidate(
-        Request(scope, request.receive), key_builder, vary, sort_query=sort_query
-    )
+    deleted = False
+    # Decoded values as they are: decoding further would turn a literal "%25"
+    # into "%". A "%3F", "%23" or "%5C" names the "?", "#" or "\\" that
+    # `request.url.path` writes so, and also a literal one (#637): both go.
+    for each in dict.fromkeys((_decoded_path(path), path)):
+        scope = {
+            **request.scope,
+            "method": "GET",
+            "path": each,
+            "raw_path": None,  # the caller's would name another path
+            "query_string": query_string.encode("utf-8"),
+        }
+        caller = Request(scope, request.receive)
+        if await invalidate(caller, key_builder, vary, sort_query=sort_query):
+            deleted = True
+    return deleted
