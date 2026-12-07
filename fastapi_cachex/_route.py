@@ -692,13 +692,18 @@ class _Route:
         if setting != "auto":
             missing = _missing_from_list(plan, setting)
             if missing:
-                msg = (
-                    f"key_params on {self._label(request)} "
-                    f"leaves out {_shown(missing)}, which the route declares: "
-                    "requests differing in them would share an entry. Add them "
-                    'to the list, or use key_params="auto".'
-                )
-                raise CacheXError(msg)
+                # Fails open, like a backend error: keying on the list
+                # would merge requests the route tells apart.
+                if self._label(request) not in self.warned:
+                    self.warned.add(self._label(request))
+                    logger.error(
+                        "key_params on %s leaves out %s, which the route "
+                        "declares; keying on the whole query string instead. "
+                        'Add them to the list, or use key_params="auto".',
+                        self._label(request),
+                        _shown(missing),
+                    )
+                return _build_key(self.key_builder, request)
             listed = setting
         key = CacheKey.from_request(request)
         query = _declared_query(request.query_params, plan, listed)

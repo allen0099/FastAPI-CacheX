@@ -907,9 +907,11 @@ runs it. A test that overrides the database dependency therefore keys like
 production does, and a list must also hold the parameters an override reads.
 
 A list of names keys on those: `key_params=["category", "page"]`. It must hold
-every parameter the route declares, or the first request that reaches the
-cache raises `CacheXError`,
-so the list cannot fall behind the route. A listed name the route does not
+every parameter the route declares. If it falls behind the route (a parameter
+added to a shared dependency, say), the route keys on the whole query string,
+as without `key_params`, and logs an `ERROR` once naming the missing
+parameters: requests still succeed, and none share an entry they should not.
+Keep the lists of routes in your tests, or watch for that log. A listed name the route does not
 declare is keyed on every value as sent, for a handler that reads it from
 `request.query_params`.
 

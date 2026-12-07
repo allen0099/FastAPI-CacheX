@@ -263,9 +263,10 @@ def cache(
             string instead, logged at ``WARNING`` once per route (a list
             too, for a model with ``extra="allow"`` or an ``AliasPath``
             field). A parameter with a ``validation_alias`` is keyed under
-            the name FastAPI reads it by. A list of names keys on those: the
-            route's declared parameters must all be in it (``CacheXError``
-            at request time otherwise), and a listed name the route does not
+            the name FastAPI reads it by. A list of names keys on those: it
+            must hold every parameter the route declares, or the route keys
+            on the whole query string, logged at ``ERROR`` once per route;
+            and a listed name the route does not
             declare, read by the handler from ``request.query_params`` or
             ``request.url``, is keyed on every value as sent.
             ``"query"`` keys on the whole query string, as without
@@ -370,8 +371,7 @@ def cache(
             ``ttl`` or with ``private`` or ``no_cache``, or if
             ``debug_header`` is not a ``bool``.
             At request time, if
-            ``key_builder`` returns anything but a ``str``, or if a
-            ``key_params`` list leaves out a parameter the route declares.
+            ``key_builder`` returns anything but a ``str``.
 
     Without ``ttl`` or any directive (a bare ``@cache()``), nothing is stored
     and the decorator has no ``Cache-Control`` of its own: it adds an ETag,

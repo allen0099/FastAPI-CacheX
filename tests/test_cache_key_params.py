@@ -739,7 +739,7 @@ def test_overrides_fastapi_does_not_apply_are_not_keyed(backend: MemoryBackend) 
     assert len(calls) == 2
 
 
-def test_a_list_must_hold_the_parameters_of_overrides(
+def test_a_list_missing_the_parameters_of_overrides_keys_on_the_whole_query(
     backend: MemoryBackend,
 ) -> None:
     app = FastAPI()
@@ -751,8 +751,10 @@ def test_a_list_must_hold_the_parameters_of_overrides(
 
     app.dependency_overrides[_int_page] = _r_dep
 
-    with pytest.raises(CacheXError, match=r"leaves out 'r'"):
-        TestClient(app).get("/o?r=1")
+    client = TestClient(app)
+
+    assert client.get("/o?r=1").json() == 1
+    assert client.get("/o?r=2").json() == 2
 
 
 def test_overrides_of_a_mounted_router_are_seen(backend: MemoryBackend) -> None:
@@ -860,11 +862,21 @@ def test_overriding_another_dependency_still_drops_undeclared_parameters(
     assert len(calls) == 1
 
 
-def test_a_list_must_hold_every_declared_parameter(backend: MemoryBackend) -> None:
-    client = TestClient(_items_app([], key_params=["category"]))
+def test_a_list_missing_a_declared_parameter_keys_on_the_whole_query(
+    backend: MemoryBackend, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[int] = []
+    client = TestClient(_items_app(calls, key_params=["category"]))
 
-    with pytest.raises(CacheXError, match=r"leaves out 'page'"):
-        client.get("/items?page=1")
+    with caplog.at_level(logging.ERROR, logger="fastapi_cachex"):
+        assert client.get("/items?page=1").json()["page"] == 1
+        assert client.get("/items?page=2").json()["page"] == 2
+        client.get("/items?page=2&_=1")
+
+    assert len(calls) == 3
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert "leaves out 'page'" in errors[0].getMessage()
 
 
 def test_a_listed_undeclared_name_is_keyed_as_sent(backend: MemoryBackend) -> None:

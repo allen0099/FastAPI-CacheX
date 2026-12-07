@@ -435,7 +435,7 @@ await invalidate_path(request, "/items", query={"category": "books", "page": 4})
 
 `app.dependency_overrides` 取代某個依賴項時（例如在測試中），放進快取鍵的是替代函式的參數，而不是原依賴項的，與 FastAPI 實際執行的一致。因此覆寫資料庫依賴項的測試，快取鍵與正式環境相同；名稱清單也必須包含替代函式讀取的參數。
 
-名稱清單則以清單中的參數作為快取鍵：`key_params=["category", "page"]`。清單必須包含路由宣告的每個參數，否則第一個走到快取的請求就會拋出 `CacheXError`，所以清單不會落後於路由。清單中有、但路由沒有宣告的名稱，會以送出的每個值原樣放進快取鍵，供從 `request.query_params` 讀取它的 handler 使用。
+名稱清單則以清單中的參數作為快取鍵：`key_params=["category", "page"]`。清單必須包含路由宣告的每個參數。清單落後於路由時（例如共用的依賴項新增了一個參數），路由會改以整個查詢字串作為快取鍵，與不設 `key_params` 時相同，並記錄一次列出缺少參數的 `ERROR`：請求仍會成功，也不會有不該共用的項目。請讓測試涵蓋這些路由，或留意這則日誌。清單中有、但路由沒有宣告的名稱，會以送出的每個值原樣放進快取鍵，供從 `request.query_params` 讀取它的 handler 使用。
 
 `key_params="query"` 以整個查詢字串作為快取鍵，與沒有 `key_params` 的路由相同，也一直是預設行為。`key_params` 只套用於預設的 key builder，因此與 `key_builder` 一起使用會被拒絕，而 `sort_query` 只能搭配 `"query"`。
 
