@@ -95,7 +95,8 @@ memory for as long as its event loop existed.
 
 By default the cache has no size limit: entries leave only when they expire, so
 memory grows with request rate × `ttl` × body size, per worker, and a client can
-grow it on purpose by varying the query string of a cached route.
+grow it on purpose by varying the query string of a cached route
+([Query strings clients vary](HTTP_CACHING.md#varying-query-strings)).
 `MemoryBackend(max_entries=10_000)` caps the number of entries: storing one more
 evicts the least recently used entry, expired or not (a read hit and every
 write count as a use). A live key under `lock:`, where a held `CacheLock`
@@ -343,6 +344,29 @@ the pool yourself (see
 [Closing a backend](#closing-a-backend)). Redis's `maxclients` (10000 by
 default) must cover `max_connections` times the number of workers.
 
+### Bounding Redis memory {#redis-memory}
+
+Redis has no memory limit by default (`maxmemory 0`), so entries stay until
+their TTL ends, and a client varying the query string of a cached route grows
+the server's memory
+([Query strings clients vary](HTTP_CACHING.md#varying-query-strings)). Set
+`maxmemory`, and a policy that evicts when it is reached: `allkeys-lru` on a
+server that holds only the cache, or `volatile-lru`, which evicts only keys
+with a TTL. Under the default policy, `noeviction`, a full server rejects
+writes: `@cache` logs the error and serves responses unstored (unless
+`fail_open=False`), but every other write that stores data on that server
+(`CacheLock` acquisition, `AppCache` writes, counters) fails too.
+
+```text
+maxmemory 512mb
+maxmemory-policy allkeys-lru
+```
+
+Eviction removes held `CacheLock` locks as well, under every policy except
+`noeviction`; keep locks that must hold on a server of their own
+([Distributed lock](LOCK.md#behavior)). A tag's version can be evicted too, which makes
+the entries tagged with it read as misses.
+
 ## Memcached
 
 Install the extra with `uv add "fastapi-cachex[memcached]"`. Before 0.3.8 it was
@@ -434,6 +458,12 @@ answers again. Calls that fail on the same server at the same time each raise
 or `RuntimeError` instead, because pymemcache's `HashClient` updates its table of
 failed servers without a lock, and could leave a failed server out of rotation for
 good; the backend now updates that table under a lock.
+
+Memcached's memory is bounded by its `-m` option (64 MB by default). When it is
+full, it evicts the least recently used items, so a client varying the query
+string of a cached route pushes other entries out rather than growing memory.
+Locks and tag versions are evicted the same way
+([Distributed lock](LOCK.md#behavior)).
 
 ## Closing a backend
 

@@ -48,6 +48,11 @@ to the section that explains it; most are a line of configuration.
 
 ## Load and outages
 
+- [ ] **Bound the cache's size.** Every distinct query string of a cached route
+  gets an entry, so a client can grow the cache at will. Set
+  `MemoryBackend(max_entries=...)`, or Redis `maxmemory` with an evicting
+  policy; Memcached is bounded by its memory limit
+  ([Query strings clients vary](HTTP_CACHING.md#varying-query-strings)).
 - [ ] **Coalesce expensive routes.** `coalesce=True` runs the handler once per
   key in each worker for concurrent misses, also while the backend is down;
   `coalesce="distributed"` once across workers
