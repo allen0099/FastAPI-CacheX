@@ -49,7 +49,7 @@ jobs:
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        version: "0.13.12"
+        version: "0.13.13"
 
     # What Read the Docs runs, except that a stale lock file fails here
     # (--locked) where the published build uses it as it is (--frozen). A
