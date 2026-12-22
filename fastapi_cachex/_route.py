@@ -355,25 +355,33 @@ def _has_session_data(request: Request) -> bool:
     return bool(_session(request))
 
 
+def _starsessions_had_data(request: Request) -> bool:
+    """Whether starsessions loaded a session that held data (#682).
+
+    Emptied since, by a dependency too, it gets a ``Set-Cookie`` that deletes
+    the cookie. False for any handler that does not look like starsessions'
+    own.
+    """
+    handler = request.scope.get("session_handler")
+    return (
+        type(handler).__module__ == "starsessions.session"
+        and getattr(handler, "is_loaded", None) is True
+        and getattr(handler, "initially_empty", None) is False
+    )
+
+
 def _starsessions_kept_id(request: Request) -> bool:
     """Whether starsessions sends back the cookie of a session it already had.
 
     Its middleware saves a loaded, non-empty session and sends its cookie on
     every response, and its session records no writes (#681). This is True
     when the session was in its store before the request and keeps the ID
-    the request sent: the cookie then carries that ID again. False for any
-    handler that does not look like starsessions' own.
+    the request sent: the cookie then carries that ID again.
     """
-    handler = request.scope.get("session_handler")
-    if type(handler).__module__ != "starsessions.session":
+    if not _starsessions_had_data(request):
         return False
-    session_id = getattr(handler, "session_id", None)
-    return (
-        getattr(handler, "is_loaded", None) is True
-        and getattr(handler, "initially_empty", None) is False
-        and isinstance(session_id, str)
-        and session_id in request.cookies.values()
-    )
+    session_id = getattr(request.scope["session_handler"], "session_id", None)
+    return isinstance(session_id, str) and session_id in request.cookies.values()
 
 
 def _without_metadata(session: Any) -> Any:
@@ -410,9 +418,15 @@ async def _starsessions_unchanged(request: Request) -> bool:
     its store only when the response starts, so the store still holds the
     session as the request found it: a difference is a write a dependency
     made. Only for a GET, the one method stored. Any failure counts as a
-    difference, which keeps the response out as before.
+    difference, which keeps the response out as before. So does a session
+    that is empty now: it was cleared, and if another request has removed it
+    from the store meanwhile, the two would look equal (#682).
     """
-    if request.method != "GET" or not _starsessions_kept_id(request):
+    if (
+        request.method != "GET"
+        or not _starsessions_kept_id(request)
+        or not _session(request)
+    ):
         return False
     handler = request.scope["session_handler"]
     try:
@@ -525,9 +539,12 @@ class _Call:
         1.0, a custom middleware's dict) counts as written whenever it is
         not empty: Starlette before 1.0 sends the cookie for every such
         response, and the copy below is taken after the dependencies, so it
-        cannot tell what they wrote. The comparison against that copy is
-        kept for an empty session without the flag, and as extra caution
-        with it. A session that could not be copied counts as written too.
+        cannot tell what they wrote. An empty one counts too when
+        starsessions loaded it with data (#682); with any other session
+        that has no flag, a clear by a dependency is not seen (#666). The comparison against that
+        copy is kept for an empty session without the flag, and as extra
+        caution with it. A session that could not be copied counts as
+        written too.
         A written session is sent ``private`` and not stored, and a stored
         answer served to it is sent ``private`` as well.
         """
@@ -535,7 +552,7 @@ class _Call:
         modified = getattr(session, "modified", None)
         # Only an explicit False is trusted; a flag of another kind is not.
         if modified is None:
-            if session:
+            if session or _starsessions_had_data(self.request):
                 return True
         elif modified is not False:
             return True
