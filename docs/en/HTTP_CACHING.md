@@ -259,7 +259,14 @@ A response that belongs to one caller is never stored either (#296):
   response is stored and sent `private`, on a `public` route too, as with
   Starlette 1.0's sessions: its response must be the same for everyone. A
   new session, a regenerated ID, or a write by a dependency or the handler
-  still counts as written (#681).
+  still counts as written (#681), and so does clearing a session that held
+  data, since starsessions then deletes the cookie (#682).
+  Two writes are not seen, and the session middleware still adds its
+  `Set-Cookie` to a response sent without `private`: one made in the
+  teardown of a `yield` dependency with `scope="function"`, which runs after
+  `@cache` has returned, and, on Starlette before 1.0, a dependency that
+  clears a session that held data. Do not use `@cache` on such a route, or
+  set `private=True` (#666).
   Before 0.3.9 only `Authorization` did, and a plain `@cache` on a route
   that read the session served one visitor's response to the next (#319).
   Before 0.5.0 a session that the removed `FastAPICacheXSessionMiddleware`
