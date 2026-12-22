@@ -215,6 +215,26 @@ async def test_a_session_a_dependency_clears_is_private_and_not_stored(
     assert len(await _stored("/bye")) == 1
 
 
+async def test_a_cleared_session_gone_from_the_store_is_not_stored() -> None:
+    """A second logout may have removed it: the store then reads as empty,
+    the same as the cleared session (#682)."""
+    app, _ = _app()
+
+    async def removed(request: Request, session: _Session) -> None:
+        await request.scope["session_handler"].destroy()
+        session.clear()
+
+    @app.get("/bye", dependencies=[Depends(removed)])
+    @cache(ttl=60, public=True)
+    async def bye() -> dict[str, str]:
+        return {"bye": "all"}
+
+    response = _logged_in(app).get("/bye")
+
+    assert response.headers["Cache-Control"] == _PRIVATE
+    assert await _stored("/bye") == []
+
+
 def test_an_unchanged_session_is_stored_per_caller() -> None:
     """The cookie only carries the same session ID back (#681)."""
     app, calls = _app()

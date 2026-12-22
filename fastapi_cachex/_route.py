@@ -418,9 +418,15 @@ async def _starsessions_unchanged(request: Request) -> bool:
     its store only when the response starts, so the store still holds the
     session as the request found it: a difference is a write a dependency
     made. Only for a GET, the one method stored. Any failure counts as a
-    difference, which keeps the response out as before.
+    difference, which keeps the response out as before. So does a session
+    that is empty now: it was cleared, and if another request has removed it
+    from the store meanwhile, the two would look equal (#682).
     """
-    if request.method != "GET" or not _starsessions_kept_id(request):
+    if (
+        request.method != "GET"
+        or not _starsessions_kept_id(request)
+        or not _session(request)
+    ):
         return False
     handler = request.scope["session_handler"]
     try:
@@ -534,8 +540,8 @@ class _Call:
         not empty: Starlette before 1.0 sends the cookie for every such
         response, and the copy below is taken after the dependencies, so it
         cannot tell what they wrote. An empty one counts too when
-        starsessions loaded it with data (#682); a clear by a dependency on
-        Starlette before 1.0 is not seen (#666). The comparison against that
+        starsessions loaded it with data (#682); with any other session
+        that has no flag, a clear by a dependency is not seen (#666). The comparison against that
         copy is kept for an empty session without the flag, and as extra
         caution with it. A session that could not be copied counts as
         written too.
