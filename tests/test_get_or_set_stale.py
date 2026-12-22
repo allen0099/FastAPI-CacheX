@@ -245,7 +245,10 @@ async def test_a_refresh_that_asks_for_its_own_key_does_not_wait_for_itself(
         return "inner"
 
     async def outer() -> str:
-        return await asyncio.wait_for(manager.get_or_set("k", inner, TTL), timeout=2)
+        value: str = await asyncio.wait_for(
+            manager.get_or_set("k", inner, TTL), timeout=2
+        )
+        return value
 
     await manager.set("k", "old", ttl=TTL)
     entry = await BackendProxy.get().get("cache:k")

@@ -1,43 +1,85 @@
 # CLAUDE.md
 
-Guidance for Claude Code in this repository. It lists only what the code, `pyproject.toml` and the docs do not make obvious. For the rest, read the source (module docstrings are thorough), `docs/en/` and `docs/en/DEVELOPMENT.md`.
+Guidance for Claude Code in this repository: what the code, `pyproject.toml` and the docs do not make obvious, and the reason where a rule has one.
 
-## Project
+`fastapi_cachex` (PyPI `fastapi-cachex`) gives FastAPI an HTTP cache (`@cache`), an application cache (`CacheManager`, `@cached`) and a distributed lock (`CacheLock`), on pluggable backends (memory, Redis, Memcached).
 
-`fastapi_cachex` (PyPI `fastapi-cachex`): HTTP caching, application cache and a distributed lock for FastAPI, on pluggable backends (memory, Redis, Memcached). `release.yml` releases only from `master` and there are no maintenance branches: once breaking work for the next minor is merged, the current minor gets no further patch releases.
+Where to look first:
+
+- `docs/en/DEVELOPMENT.md`: contributor guide. "Where a request goes" maps each step of an `@cache` request to its module; read "The `@cached` fast path and pydantic" before changing `_plain_schema.py`.
+- `docs/en/BACKENDS.md`, "Atomic backend primitives": the contract a backend must meet.
+- Module docstrings: they are thorough and explain why the code is the way it is.
 
 ## Commands
 
-Use `uv` for everything (`uv sync --group dev --all-extras`, `uv run ...`).
+Use `uv` for everything. Set up with `uv sync --group dev --all-extras`.
 
-- `uv run pytest` does not check coverage. The 90% floor (`fail_under`) applies only with `--cov=fastapi_cachex`.
-- Redis and Memcached tests are skipped unless `CACHEX_TEST_REDIS_PORT` / `CACHEX_TEST_MEMCACHED_PORT` are set. They flush the server they connect to, so point them only at a throwaway instance (`scripts/start-*-server.sh`).
-- `tox -e lowest` runs every direct dependency at its declared floor on Python 3.11; `tox -e newest` runs them at their newest releases, ignoring `uv.lock`, and prints which schema types are off the `@cached` fast path on that pydantic.
-- Docs need `uv sync --group dev --group docs --all-extras`, then `uv run zensical build --strict -f zensical.toml` (and `-f zensical.zh-TW.toml`).
-- Before committing, `git add -A` and then run `uv run pre-commit run --all-files`. ruff-format rewrites files, so re-add and re-run until it passes. CI runs the same pre-commit command, and also `mypy tests` (non-strict) and `mypy scripts`, which pre-commit does not.
+| Task | Command |
+|---|---|
+| Tests | `uv run pytest` |
+| Tests with the 90% coverage floor | `uv run pytest --cov=fastapi_cachex` |
+| Everything pre-commit checks (ruff, typos, lock file, strict mypy) | `uv run pre-commit run --all-files` |
+| Type checks CI runs and pre-commit does not | `uv run mypy tests` and `uv run mypy scripts` |
+| Oldest supported dependencies, Python 3.11 | `uv run tox -e lowest` |
+| Newest dependencies, ignoring `uv.lock` | `uv run tox -e newest` |
+| Docs, after `uv sync --group dev --group docs --all-extras` | `uv run zensical build --strict -f zensical.toml`, and again with `-f zensical.zh-TW.toml` |
+
+A change is ready to commit when the tests, pre-commit and both extra mypy commands pass. Build the docs too if you touched `docs/`, `zensical*.toml`, a docs dependency, `examples/`, `README.md`, `CHANGELOG.md` or a public docstring. Run `tox -e lowest` if you changed a dependency's lower bound or started using a newer API of one.
+
+- pre-commit sees only files git knows about, and ruff rewrites files. Check `git status`, `git add -A`, run it, then re-add and re-run until it passes.
+- Redis and Memcached tests are skipped unless `CACHEX_TEST_REDIS_PORT` / `CACHEX_TEST_MEMCACHED_PORT` are set, so a green run may not have tested those backends. Set them when you change a backend, the codec, the lock or tags, and say in your report whether the live tests ran.
+- Those tests delete data on the server they connect to. Use only a throwaway container: `scripts/start-redis-server.sh` (port 6380) and `scripts/start-memcache-server.sh` (11212). If a port is taken, check `docker ps`: reuse the server only if it is `cachex-test-redis` or `cachex-test-memcached`, and otherwise `docker run` one on another port.
 
 ## Invariants that span modules
 
-- HTTP cache keys are `http:v3|scheme|method|host|path|query` (`HTTP_KEY_FORMAT_TAG`, `CACHE_KEY_SEPARATOR = "|"`), built and parsed by `CacheKey` in `cache_key.py`. Scheme, method, host, path and extra components go through `escape_key_component` so client input cannot inject the separator; a query over 200 bytes becomes `sha256:<hex>`. A format change bumps the tag. `invalidate()` / `invalidate_path()` delete the key of both http and https (#576). Anything that builds or parses keys (`clear_path`, `routes.py`, backends) must go through `CacheKey`.
-- `@cache` fails open by default: a backend error is logged and treated as a miss, or the response is served unstored. Only GET is stored; HEAD reads the GET entry (key built as GET) and is never stored.
-- Backend lookup: `@cache` and the `CacheBackend` / `AppCache` dependencies fall back to a `MemoryBackend` when none is set. `CacheLock` and a directly built `CacheManager(...)` call `BackendProxy.get()` and raise; the monitoring routes and `invalidate()` treat a missing backend as empty. The proxies' lazy creation goes through `ProxyBase.get_or_create` (per-class lock; sync dependencies run in threads).
-- Memcached cannot enumerate keys. `clear_pattern`, `get_all_keys` and every `CacheManager.clear*` are no-ops with a `RuntimeWarning`, while `MemcachedBackend.clear()` issues `flush_all` and wipes the whole server.
-- The atomic primitives on `BaseCacheBackend` (`increment`, `get_and_delete`, `set_if_absent`, `delete_if_equals`, `expire_if_equals`, `set_if_equals`, `delete_many`) have non-atomic fallbacks; all but `delete_many` warn once per backend class when run. Every built-in backend must override them atomically (`test_every_built_in_backend_overrides_the_fallbacks` checks that they do); see "Atomic backend primitives" in `docs/en/BACKENDS.md`. `get_many` and `set_many` have looping fallbacks and a batched override in every built-in backend. `tests/backends/test_*_contract.py` covers TTL validation, counters, `clear_pattern`, the batch methods and tags; the other primitives are tested in each backend's own test file, so a change needs all three.
-- `validate_ttl` / `validate_delta` run before any I/O in every backend; floats and bools raise `TypeError`.
-- Tags (`_tags.py`): each tag has a random version token under the backend key `tag:<name>` (30-day TTL); a tagged `CacheEntry` records the versions in `tags` and reads as a miss when one differs or is gone. `versions_before` runs before the handler or factory, `versions_to_record` at store time (it creates a missing version, or returns None when one appeared meanwhile: then nothing is stored). Every read of an entry (`_read_entry`, `CacheManager.get` / `get_many` / `has`, `add`) must check `outdated`. Built on `get_many`, `set_many` and `set_if_absent` only, so it works on Memcached.
-- Redis and Memcached keys carry `key_prefix` (default `fastapi_cachex:`); memory has no prefix. `CacheManager` (`cache:`) and `CacheLock` (`lock:`) add their own prefixes on top.
+### HTTP cache
+
+- Keys are `http:v3|scheme|method|host|path|query`, plus any extra components. Build and parse them only through `CacheKey` (`cache_key.py`), including in `clear_path`, `routes.py` and the backends; the one exception is `_append_key_components`, which appends the `vary` parts to a built key. It escapes client-controlled parts so that they cannot inject the `|` separator, and replaces a query over 200 bytes with its SHA-256.
+- Changing the key format means bumping `HTTP_KEY_FORMAT_TAG`.
+- `invalidate()` and `invalidate_path()` delete both the http and the https entry, since a write makes both stale.
+- `@cache` fails open by default: a backend error is logged and counts as a miss, or the response is served without being stored.
+- Only GET responses are stored. HEAD reads the GET entry, so its key is built as GET.
+
+### Backend lookup
+
+What happens when no backend is configured depends on the caller:
+
+| Caller | Without a backend |
+|---|---|
+| `@cache`, `@cached` without `manager=`, the `CacheBackend` and `AppCache` dependencies | create a `MemoryBackend` |
+| `CacheLock`, a directly built `CacheManager(...)` | raise `BackendNotFoundError` |
+| Monitoring routes, `invalidate*()` | treat it as empty |
+
+Create a proxy's instance lazily only through `ProxyBase.get_or_create`: sync dependencies run in threads, and it holds the lock.
+
+### Backends
+
+- `validate_ttl` and `validate_delta` run before any I/O in every backend. Floats and bools raise a `TypeError`.
+- `BaseCacheBackend` has non-atomic fallbacks for `increment`, `get_and_delete`, `set_if_absent`, `delete_if_equals`, `expire_if_equals`, `set_if_equals` and `delete_many`, and looping ones for `get_many` and `set_many`. They exist for third-party backends. Every built-in backend overrides all of them, atomically or batched; `test_every_built_in_backend_overrides_the_fallbacks` checks that the overrides exist, not that they are atomic.
+- `tests/backends/test_*_contract.py` runs shared tests against every backend, for TTL validation, counters, the batch methods, tags and `clear_pattern` (memory and Redis only). The other primitives are tested in each backend's own file, so a change to one needs a test in all three.
+- Memcached cannot list keys: `clear_pattern`, `get_all_keys` and every `CacheManager.clear*` do nothing there but emit a `RuntimeWarning`. `MemcachedBackend.clear()` does work, but through `flush_all`, which wipes the whole server.
+- Redis and Memcached keys carry `key_prefix` (default `fastapi_cachex:`); memory keys have none. `CacheManager` (`cache:`) and `CacheLock` (`lock:`) add their own prefix inside it.
+
+### Tags (`_tags.py`)
+
+- Each tag has a random version token under the backend key `tag:<name>`, kept for 30 days. A tagged `CacheEntry` records the versions it was written under and reads as a miss once any of them differs or is gone.
+- Every code path that reads an entry must check `outdated`, or it serves invalidated data. Today those are `_read_entry` in `_route.py` and `get`, `get_many`, `has`, `add` and `get_or_set` in `CacheManager`.
+- Call `versions_before` before the handler or factory runs and `versions_to_record` when storing. If the latter returns None, a tag may have been invalidated meanwhile: store nothing.
+- Tags use only `get_many`, `set_many` and `set_if_absent`, which is why they work on Memcached. Keep it that way.
 
 ## Tests
 
-- `filterwarnings = ["error"]`: an expected warning needs `pytest.warns`, or a local `warnings.catch_warnings` (see `flush_memcached` in `tests/live_servers.py`).
-- `tests/conftest.py` sets a `MemoryBackend` for every test and resets the proxies. Tests for Redis or Memcached build their own backend. The autouse `close_network_clients` fixture closes every Redis/Memcached client, because an unclosed socket's `ResourceWarning` would fail a later test.
-- `examples/*.py` are tested by `tests/test_examples.py` and included in the docs with `--8<--` snippets, so editing an example changes the docs.
-- Check that a new test can fail: break the code it guards and confirm the test fails (see `docs/en/DEVELOPMENT.md`).
+- `filterwarnings = ["error"]`: assert an expected warning with `pytest.warns`. If a test only needs the side effect, silence that one warning locally, as `flush_memcached` in `tests/live_servers.py` does.
+- `tests/conftest.py` gives every test a `MemoryBackend`, resets the proxies, and closes every backend a test builds. Redis and Memcached tests build their own backend.
+- Check that a new test can fail: break the code it guards and see it fail. Commit or stash your work first, and confirm the commit landed (a hook can reject it), because restoring the file with `git checkout` also discards uncommitted changes to it.
+- `tests/test_examples.py` runs `examples/*.py`, and the docs include those files as snippets, so editing an example edits the docs.
 
-## Conventions
+## Changes and releases
 
-- Changelog: add a `changelog.d/<issue>.<section>.md` fragment. Edit `CHANGELOG.md` by hand only for a release notice directly under `## [Unreleased]`, or an entry that belongs to no issue. The format is in `changelog.d/README.md`.
-- Rehearse release notes with `uv run python scripts/changelog_release.py --version X.Y.Z --changelog <copy of CHANGELOG.md> --fragments changelog.d --dry-run`. `--fragments` defaults to the `changelog.d/` next to `--changelog`, so it is needed with a copy; and without `--dry-run` the run deletes the fragments it merged.
-- Docs changes go into both `docs/en/` and `docs/zh-TW/`. Terms follow `docs/GLOSSARY.zh-TW.md`.
-- Never edit `version` in `pyproject.toml` by hand. Releases run through the `release.yml` workflow (`docs/en/DEVELOPMENT.md#releasing`).
-- Breaking changes need a runtime warning in a release first and land only in the next minor, with a section in that minor's migration guide (`docs/en/MIGRATING_0_<minor>.md`, with its zh-TW copy and nav entry).
+- **Changelog:** a change that users could notice adds `changelog.d/<issue>.<section>.md`; the format is in `changelog.d/README.md`. Edit `CHANGELOG.md` by hand only for a release notice directly under `## [Unreleased]`, or for an entry that belongs to no issue.
+- **Docs:** change `docs/en/` and `docs/zh-TW/` together, with terms from `docs/GLOSSARY.zh-TW.md`. `DEVELOPMENT.md`, the API reference (`docs/en/api/`) and the changelog are English-only.
+- **Breaking changes:** first ship a runtime warning in a release, then make the change in the next minor. Describe it in that minor's migration guide, `docs/en/MIGRATING_0_<minor>.md`, with its zh-TW copy and an entry in both `zensical*.toml` files.
+- **No maintenance branches:** releases come only from `master`. Once breaking work for the next minor is merged, the current minor gets no more patch releases, so ask before merging it.
+- **Releasing:** the maintainer decides when to release and which version. Dispatch `release.yml`, push a version tag or publish only when they ask for that release. The workflow sets `version` in `pyproject.toml`; never edit it by hand.
+- **Rehearsing release notes:** `uv run python scripts/changelog_release.py --version X.Y.Z --changelog <copy of CHANGELOG.md> --fragments changelog.d --dry-run`. Without `--dry-run` it deletes the fragments it merged.
+- **Public text:** this repository is public. Keep private project names, their code or settings, and details of your local machine out of commits, pull requests, issues, docs and changelog entries.
