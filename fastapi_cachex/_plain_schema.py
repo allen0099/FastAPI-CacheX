@@ -254,7 +254,7 @@ def _class_probes() -> _Probes:
     typed_dict = core_schema.typed_dict_schema(
         {"x": core_schema.typed_dict_field(_INT)}
     )
-    models = [
+    models: list[tuple[Callable[[], Any], Any]] = [
         (_own(Model), Model.model_construct(x=_SECRET)),  # type: ignore[arg-type]
         (_own(Outer), Outer.model_construct(inner=_SECRET)),  # type: ignore[arg-type]
     ]
