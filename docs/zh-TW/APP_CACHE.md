@@ -252,7 +252,7 @@ await cache.get("users", type_=list[User])
 - 若 `factory` 回傳的值不符合 `type_`，`get_or_set()` 會拋出 pydantic 的 `ValidationError`。
 - 未傳入 `type_` 時，`@cached` 會使用函式的回傳型別註記，因此 `async def load_user(...) -> User` 會回傳 `User`。`type_=None` 則回傳 JSON 形式；沒有註記的函式，以及註記是 JSON 形式本來就具有之型別（`dict[str, Any]`、`list[int]`）的函式也是。0.6.0 之前不會讀取註記；見[遷移至 0.6.0](MIGRATING_0_6.md#cached-return-annotation)。
 - 存入的 `None` 不符合 `type_=User`。值可能不存在時，請明確寫出：`type_=User | None`。
-- 帶有 `SecretStr`、`SecretBytes` 或 `Secret[...]` 欄位的模型或 dataclass（不論巢狀多深）會被拒絕並拋出 `TypeError`。pydantic 會把該欄位寫成 `"**********"`，型別化讀取之後就會交回一個機密值是這串遮罩的模型。請排除該欄位（`user.model_dump(mode="json", exclude={"password"})`），或改為快取你自己組出的 `dict`。`Iterable` 欄位裡的機密值也會被拒絕（自 0.7.5 起，#677），前提是你儲存的型別在任何一層宣告了該欄位，而且 pydantic 能為它建立 schema。以下迭代器不會被檢查：直接放在 tuple 或集合裡的、不屬於 pydantic、產生器、內建或 `itertools` 的，以及由 serializer 或計算欄位產生的。含有模型或 dataclass 的 `set` 或 `frozenset` 欄位時，整個模型都不會被檢查。
+- 帶有 `SecretStr`、`SecretBytes` 或 `Secret[...]` 欄位的模型或 dataclass（不論巢狀多深）會被拒絕並拋出 `TypeError`。pydantic 會把該欄位寫成 `"**********"`，型別化讀取之後就會交回一個機密值是這串遮罩的模型。請排除該欄位（`user.model_dump(mode="json", exclude={"password"})`），或改為快取你自己組出的 `dict`。`Iterable` 欄位裡的機密值也會被拒絕（自 0.7.5 起，#677），前提是你儲存的型別在任何一層宣告了該欄位，而且 pydantic 能為它建立 schema。以下迭代器不會被檢查：直接放在 tuple 或集合裡的、不屬於 pydantic、產生器、內建或 `itertools` 的，以及由 serializer 或計算欄位產生的。
 - pydantic 的 `ValidationError` 會引用它拒絕的值，因此 `factory` 結果不符時拋出的例外可能把該值寫進你的 log。
 - 每次讀取都會執行驗證。對於經常讀取的大型值，選擇模型而非單純的 `dict` 之前請先量測。
 

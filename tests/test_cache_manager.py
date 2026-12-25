@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import enum
 import functools
 import itertools
 import logging
@@ -27,6 +28,7 @@ import pytest_asyncio
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import RootModel
 from pydantic import Secret
 from pydantic import SecretBytes
 from pydantic import SecretStr
@@ -1914,6 +1916,12 @@ class _Groups(BaseModel):
     groups: Iterable[Iterable[SecretStr]]
 
 
+class _Extra(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    values: Iterable[int] = ()
+
+
 class _TokenRows(BaseModel):
     rows: Iterable[_Tokens]
 
@@ -2038,6 +2046,10 @@ class _NumbersAndSecret(BaseModel):
             lambda: _TokenRows(rows=[_Tokens(values=[SecretStr("hunter2")])]),
             id="iterable-of-models",
         ),
+        pytest.param(
+            lambda: _Extra(more=(each for each in [SecretStr("hunter2")])),
+            id="extra-field",
+        ),
     ],
 )
 async def test_a_secret_in_an_iterable_field_is_refused(
@@ -2115,6 +2127,37 @@ class _Child(BaseModel):
         return 0
 
 
+async def test_what_rows_with_a_set_of_models_share_is_walked_once(
+    cache_manager: CacheManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also where they refer back to it, which must not go on forever."""
+    from fastapi_cachex import manager as module
+
+    walked: list[object] = []
+    written = module._written_fields
+
+    def counting(value: object) -> list[object]:
+        walked.append(value)
+        return written(value)
+
+    class Row(_Tagged):
+        parent: Any
+
+        @field_serializer("parent")
+        def _id(self, parent: object) -> int:
+            return 0
+
+    monkeypatch.setattr(module, "_written_fields", counting)
+    rows: list[Row] = []
+    rows += [Row(tags={_Tag(name="a")}, parent=_AnyValue(value=rows)) for _ in range(9)]
+    for row in rows:
+        row.parent.value = rows
+    await cache_manager.set("k", rows)
+
+    assert len(await cache_manager.get("k")) == len(rows)
+    assert len(walked) < 5 * len(rows)
+
+
 async def test_what_rows_share_is_walked_once(
     cache_manager: CacheManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2156,6 +2199,123 @@ async def test_what_a_model_remembers_is_computed_from_its_items(
 
     assert await cache_manager.get("k") == {"nested": {"values": [1, 2], "total": 3}}
     assert model.total == 3
+
+
+class _SecretTag(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: SecretStr
+
+
+class _TaggedSecret(_Tagged):
+    """What its parent does not declare is not written for a field of that type."""
+
+    token: SecretStr
+
+
+class _TaggedBytes(_Tagged):
+    token: SecretBytes
+
+
+class _AnyValue(BaseModel):
+    value: Any
+
+
+class _TaggedAny(_Tagged):
+    value: Any
+
+
+class _SecretChoice(enum.Enum):
+    ONE = SecretStr("hunter2")
+
+
+class _ComputedSecret(_Tagged):
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def token(self) -> SecretStr:
+        return SecretStr("hunter2")
+
+
+class _HiddenSecret(_TaggedSecret):
+    @field_serializer("token")
+    def _length(self, token: SecretStr) -> int:
+        return len(token.get_secret_value())
+
+
+_TAGS = {_Tag(name="a")}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(
+            lambda: _TaggedSecret(tags=_TAGS, token=SecretStr("hunter2")), id="field"
+        ),
+        pytest.param(
+            lambda: [{"a": _TaggedSecret(tags=_TAGS, token=SecretStr("hunter2"))}],
+            id="nested",
+        ),
+        pytest.param(
+            lambda: _Tagged(tags=_TAGS, values=[SecretStr("hunter2")]), id="iterable"
+        ),
+        pytest.param(
+            lambda: _TaggedBytes(tags=_TAGS, token=SecretBytes(b"hunter2")), id="bytes"
+        ),
+        pytest.param(
+            lambda: _TaggedAny(tags=_TAGS, value=_SecretChoice.ONE), id="enum"
+        ),
+        pytest.param(
+            lambda: _TaggedRows(
+                rows=[_Tagged(tags=_TAGS, values=[SecretStr("hunter2")])]
+            ),
+            id="iterable-of-models",
+        ),
+        pytest.param(
+            lambda: _Tagged(
+                tags=_TAGS, values=[{SecretStr("hunter2"): [_Falsy.__name__]}]
+            ),
+            id="dict-key",
+        ),
+        pytest.param(lambda: _ComputedSecret(tags=_TAGS), id="computed-field"),
+        pytest.param(
+            lambda: RootModel[set[_SecretTag]]({_SecretTag(name=SecretStr("hunter2"))}),
+            id="in-the-set",
+        ),
+    ],
+)
+async def test_a_secret_beside_a_set_of_models_is_refused(
+    cache_manager: CacheManager, value: Callable[[], object]
+) -> None:
+    """The whole model went unsearched, and the secret was stored as its mask (#730).
+
+    pydantic 2.7 cannot write some of them, which is refused as well.
+    """
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        await cache_manager.set("k", value())
+
+
+async def test_a_secret_that_is_not_written_beside_a_set_of_models_is_no_obstacle(
+    cache_manager: CacheManager,
+) -> None:
+    rows = _TaggedRows(rows=[_TaggedSecret(tags=_TAGS, token=SecretStr("hunter2"))])
+    await cache_manager.set("k", rows)
+    assert await cache_manager.get("k") == {
+        "rows": [{"tags": [{"name": "a"}], "values": []}]
+    }
+
+    # An empty secret has no mask to look for, only "".
+    rows = _TaggedRows(rows=[_TaggedSecret(tags=_TAGS, token=SecretStr(""))])
+    await cache_manager.set(
+        "k", _TaggedAny(tags=_TAGS, value={"note": "", "rows": rows})
+    )
+
+    mask = "*" * 10  # text, not the mask of a secret
+    await cache_manager.set("k", _Tagged(tags=_TAGS, values=[mask]))
+    assert await cache_manager.get("k") == {"tags": [{"name": "a"}], "values": [mask]}
+
+    hidden = _HiddenSecret(tags=_TAGS, token=SecretStr("hunter2"))
+    await cache_manager.set("k", hidden)
+    assert (await cache_manager.get("k"))["token"] == 7
 
 
 async def test_a_set_of_models_is_no_obstacle(cache_manager: CacheManager) -> None:
@@ -2202,6 +2362,19 @@ async def test_an_endless_iterator_is_read_no_further_than_the_encoder_does(
     assert list(itertools.islice(model.values, 3)) == [0, 1, 2]
 
 
+async def test_a_set_may_mix_dataclasses_with_other_values(
+    cache_manager: CacheManager,
+) -> None:
+    class Name(str):
+        """pydantic has no schema for it, but writes it."""
+
+        __slots__ = ()
+
+    await cache_manager.set("k", {_Credential("a"), Name("b")})
+    stored = await cache_manager.get("k")
+    assert sorted(stored, key=str) == ["b", {"token": "a", "scopes": []}]
+
+
 async def test_a_stored_dataclass_keeps_its_hash(cache_manager: CacheManager) -> None:
     credential = _Credential("a", (n for n in (1, 2)))
     known = {credential}
@@ -2215,7 +2388,8 @@ async def test_a_stored_dataclass_keeps_its_hash(cache_manager: CacheManager) ->
 
 async def test_a_failed_store_keeps_the_items(cache_manager: CacheManager) -> None:
     model = _Numbers(values=[1, 2])
-    await cache_manager.set("k", model)
+    await cache_manager.set("k", [model, model])
+    assert await cache_manager.get("k") == [{"values": [1, 2]}] * 2
     with pytest.raises(TypeError):
         await cache_manager.set("k", [model, object()])
 

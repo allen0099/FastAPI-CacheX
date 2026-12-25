@@ -1117,6 +1117,28 @@ async def test_an_iterator_a_nested_model_leaves_unread_is_still_refused(
     assert vars(batch.stream)["values"] is untouched
 
 
+def test_a_secret_beside_a_set_of_models_is_refused(manager: CacheManager) -> None:
+    """The whole model went unsearched: calls with other secrets shared a key (#730)."""
+    tag: typing.Any = create_model(
+        "Tag", __config__=ConfigDict(frozen=True), name=(str, ...)
+    )
+    query: typing.Any = create_model(
+        "Query", tags=(set[tag], ...), token=(typing.Any, ...)
+    )
+
+    @cached(ttl=60, manager=manager)
+    async def load(argument: typing.Any) -> int:
+        return 1
+
+    tags = {tag(name="a")}
+    for token in (SecretStr("a"), SecretBytes(b"a"), Secret[int](1)):
+        with pytest.raises(CacheXError):
+            load.cache_key(query(tags=tags, token=token))
+    assert load.cache_key(query(tags=tags, token="a")) != load.cache_key(
+        query(tags=tags, token="b")
+    )
+
+
 @pytest.mark.skipif(
     "polymorphic_serialization" not in ConfigDict.__annotations__,
     reason="this pydantic has no polymorphic_serialization",
