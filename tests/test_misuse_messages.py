@@ -184,5 +184,24 @@ def test_a_key_builder_without_arguments_names_its_signature() -> None:
         cache(ttl=60, key_builder=lambda: "k")(_handler)  # type: ignore[arg-type, misc]
 
     message = str(raised.value)
-    assert "signature () cannot be called with one argument" in message
+    assert "-> str, not ()." in message
     assert "too many" not in message
+
+
+def test_the_key_builder_of_the_fastapi_cache2_readme_is_rejected() -> None:
+    """It can be called with one argument, which it takes for ``func`` (#660)."""
+
+    def builder(
+        func: object, namespace: str = "", *, request: object = None, **kwargs: object
+    ) -> str:
+        return f"{namespace}:{request}"
+
+    with pytest.raises(CacheXError, match="fastapi-cache2 migration guide"):
+        cache(ttl=60, key_builder=builder)(_handler)
+
+
+def test_a_key_builder_with_options_of_its_own_is_accepted() -> None:
+    def builder(request: object, namespace: str = "app") -> str:
+        return namespace
+
+    cache(ttl=60, key_builder=builder)(_handler)

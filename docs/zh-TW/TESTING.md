@@ -108,7 +108,7 @@ def no_cache() -> Iterator[None]:
 
 ## 斷言某個回應確實被快取 {#asserting}
 
-`debug_header=True` 會讓 `@cache` 在 `X-Cache` 標頭中說明每個 GET 或 HEAD 請求是如何回應的：`HIT`（由已儲存的項目回應）、`MISS`（handler 執行了，且查詢過後端）或 `BYPASS`（既沒有讀取也沒有寫入後端）。比起在 handler 裡放呼叫計數器，斷言這個標頭更穩定。除非你希望用戶端看得到，否則在正式環境請保持關閉；測試可以透過設定把它打開。
+`debug_header=True` 會讓 `@cache` 在 `X-Cache` 標頭中說明每個 GET 或 HEAD 請求是如何回應的：`HIT`（由已儲存的項目回應）、`MISS`（handler 執行了，且查詢過後端）或 `BYPASS`（既沒有讀取也沒有寫入後端）。比起在 handler 裡放呼叫計數器，斷言這個標頭更穩定。除非你希望用戶端看得到，否則在正式環境請保持關閉；測試可以透過設定把它打開。沒有它時可以看 `Age`：由快取回應時會有這個標頭，handler 剛產生的回應則沒有。
 
 要測試過期，不要用 sleep 等 TTL 過去。改為移除項目，再斷言下一個請求是 `MISS`。後端的方法都是 coroutine，所以同步測試要用 `asyncio.run` 執行：
 

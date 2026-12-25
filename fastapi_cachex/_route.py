@@ -1594,6 +1594,10 @@ class _Route:
             call.reason = skip_reason
             return
         entry = _entry_for(response, etag, body)
+        if getattr(_session(call.request), "accessed", False):
+            # Starlette's SessionMiddleware adds this to the response after us,
+            # but not to a hit, on which nothing reads the session (#660).
+            entry.headers = (*entry.headers, ("vary", "Cookie"))
         if call.read_failed:
             logger.debug("Not storing key=%s: the backend could not be read", cache_key)
             call.reason = "read-failed"

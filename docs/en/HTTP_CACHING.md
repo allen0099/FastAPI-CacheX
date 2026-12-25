@@ -976,6 +976,46 @@ A `key_builder` that returns a key of its own making, not built by
 `invalidate()` and clears with `clear_pattern()`. But the key has no `http:v3`
 tag, so `clear_path()` does not find it and the monitoring routes skip it.
 
+### Several tenants {#tenants}
+
+Tenants with a host of their own (`acme.example.com`) already have separate
+entries, as the host is part of the key. If the tenant comes from elsewhere, a
+token claim or a header, put it into the key, and tag the entries with it so
+that one tenant's can be invalidated alone:
+
+```python
+from fastapi import FastAPI, Request
+
+from fastapi_cachex import build_cache_key, cache, invalidate_tags
+
+app = FastAPI()
+
+
+def per_tenant_key(request: Request) -> str:
+    # Set by your authentication middleware from a verified token.
+    return build_cache_key(request, request.state.tenant_id)
+
+
+@app.get("/products")
+@cache(
+    ttl=300,
+    key_builder=per_tenant_key,
+    cache_authorized=True,
+    tags=lambda request: [f"tenant:{request.state.tenant_id}"],
+)
+async def list_products(request: Request):
+    return await load_products(request.state.tenant_id)
+
+
+async def forget_tenant(tenant_id: str) -> None:
+    await invalidate_tags(f"tenant:{tenant_id}")
+```
+
+Everyone in a tenant shares the entry, so the response must not depend on the
+user, nor on what the user may see. Take the tenant from something verified: a
+header the client chooses lets it read another tenant's entry. A `key_prefix`
+does not separate tenants, as a backend has only one.
+
 ### Varying on request headers
 
 The key includes no request header, so a route whose response depends on, say,

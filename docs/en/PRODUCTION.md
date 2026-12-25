@@ -46,6 +46,8 @@ to the section that explains it; most are a line of configuration.
   guesses against. `set_vary_secret()` or `FASTAPI_CACHEX_VARY_SECRET`, the
   same in every process, prevents that
   ([Keying the digests with a secret](HTTP_CACHING.md#vary-secret)).
+- [ ] **Put the tenant into the key** if one host serves several
+  ([Several tenants](HTTP_CACHING.md#tenants)).
 - [ ] **Vary on every header the response depends on**, such as
   `Accept-Language`; without it the first variant is served to everyone
   ([Varying on request headers](HTTP_CACHING.md#varying-on-request-headers)).
@@ -66,6 +68,10 @@ to the section that explains it; most are a line of configuration.
   `MemoryBackend(max_entries=...)`, or Redis `maxmemory` with an evicting
   policy; Memcached is bounded by its memory limit
   ([Query strings clients vary](HTTP_CACHING.md#varying-query-strings)).
+- [ ] **Accept only your own hosts.** The host is part of the key, so a client
+  that makes up `Host` headers fills the cache with entries no one else
+  requests. Let the reverse proxy reject unknown hosts, or add
+  `TrustedHostMiddleware` ([Cache keys](HTTP_CACHING.md#cache-keys)).
 - [ ] **Coalesce expensive routes.** `coalesce=True` runs the handler once per
   key in each worker for concurrent misses, also while the backend is down;
   `coalesce="distributed"` once across workers

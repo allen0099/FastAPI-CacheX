@@ -470,6 +470,40 @@ Redis 與 Memcached 後端還會在每個鍵前面加上自己的前綴（預設
 
 回傳自行組成、而非由 `build_cache_key()`（或 `CacheKey`）建立之鍵的 `key_builder`，仍可以快取、以 `invalidate()` 使項目失效，也能以 `clear_pattern()` 清除。但這種鍵沒有 `http:v3` 格式標籤，因此 `clear_path()` 找不到它，監控路由也會略過它。
 
+### 多個租戶 {#tenants}
+
+各自有主機名稱的租戶（`acme.example.com`）本來就有各自的項目，因為主機是快取鍵的一部分。如果租戶來自別處，例如權杖的 claim 或標頭，請把它放進快取鍵，並以它標記項目，這樣就能只讓單一租戶的項目失效：
+
+```python
+from fastapi import FastAPI, Request
+
+from fastapi_cachex import build_cache_key, cache, invalidate_tags
+
+app = FastAPI()
+
+
+def per_tenant_key(request: Request) -> str:
+    # 由你的身分驗證 middleware 依驗證過的權杖設定。
+    return build_cache_key(request, request.state.tenant_id)
+
+
+@app.get("/products")
+@cache(
+    ttl=300,
+    key_builder=per_tenant_key,
+    cache_authorized=True,
+    tags=lambda request: [f"tenant:{request.state.tenant_id}"],
+)
+async def list_products(request: Request):
+    return await load_products(request.state.tenant_id)
+
+
+async def forget_tenant(tenant_id: str) -> None:
+    await invalidate_tags(f"tenant:{tenant_id}")
+```
+
+同一個租戶的所有人共用這個項目，因此回應不能因使用者或使用者的檢視權限而異。租戶必須來自驗證過的來源：若取自用戶端能自行決定的標頭，用戶端就能讀到其他租戶的項目。`key_prefix` 無法用來區分租戶，因為一個後端只有一個前綴。
+
 ### 依請求標頭區分 {#varying-on-request-headers}
 
 快取鍵不包含任何請求標頭，因此回應內容取決於 `Accept-Language` 等標頭的路由，會把第一個快取下來的語言提供給所有人。請把這類標頭列在 `vary` 中：
