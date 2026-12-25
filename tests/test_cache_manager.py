@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import enum
 import functools
 import itertools
 import logging
@@ -2171,6 +2172,18 @@ class _TaggedSecret(_Tagged):
     token: SecretStr
 
 
+class _TaggedBytes(_Tagged):
+    token: SecretBytes
+
+
+class _TaggedAny(_Tagged):
+    value: Any
+
+
+class _SecretChoice(enum.Enum):
+    ONE = SecretStr("hunter2")
+
+
 class _ComputedSecret(_Tagged):
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -2199,6 +2212,12 @@ _TAGS = {_Tag(name="a")}
         ),
         pytest.param(
             lambda: _Tagged(tags=_TAGS, values=[SecretStr("hunter2")]), id="iterable"
+        ),
+        pytest.param(
+            lambda: _TaggedBytes(tags=_TAGS, token=SecretBytes(b"hunter2")), id="bytes"
+        ),
+        pytest.param(
+            lambda: _TaggedAny(tags=_TAGS, value=_SecretChoice.ONE), id="enum"
         ),
         pytest.param(
             lambda: _TaggedRows(
@@ -2238,6 +2257,12 @@ async def test_a_secret_that_is_not_written_beside_a_set_of_models_is_no_obstacl
     assert await cache_manager.get("k") == {
         "rows": [{"tags": [{"name": "a"}], "values": []}]
     }
+
+    # An empty secret has no mask to look for, only "".
+    rows = _TaggedRows(rows=[_TaggedSecret(tags=_TAGS, token=SecretStr(""))])
+    await cache_manager.set(
+        "k", _TaggedAny(tags=_TAGS, value={"note": "", "rows": rows})
+    )
 
     mask = "*" * 10  # text, not the mask of a secret
     await cache_manager.set("k", _Tagged(tags=_TAGS, values=[mask]))

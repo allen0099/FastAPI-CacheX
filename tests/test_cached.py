@@ -1131,8 +1131,9 @@ def test_a_secret_beside_a_set_of_models_is_refused(manager: CacheManager) -> No
         return 1
 
     tags = {tag(name="a")}
-    with pytest.raises(CacheXError, match="secret"):
-        load.cache_key(query(tags=tags, token=SecretStr("a")))
+    for token in (SecretStr("a"), SecretBytes(b"a"), Secret[int](1)):
+        with pytest.raises(CacheXError):
+            load.cache_key(query(tags=tags, token=token))
     assert load.cache_key(query(tags=tags, token="a")) != load.cache_key(
         query(tags=tags, token="b")
     )

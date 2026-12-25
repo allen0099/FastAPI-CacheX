@@ -296,9 +296,17 @@ def _wrote_a_mask(value: Any, encoded: Any) -> bool:
 
     For one ``_find_unkeyable`` could not see into: pydantic cannot dump a set
     of models in python mode, as a dict has no hash (#730). A secret alone is
-    no reason to refuse, since the declared types may not write it.
+    no reason to refuse, since the declared types may not write it; one that
+    only a serializer creates is not found. An empty secret is written as "",
+    which says just that, and is all over most values.
     """
-    masks = {str(item) for item in _parts(value) if isinstance(item, _SECRETS)}
+    masks: set[str] = set()
+    for item in _parts(value):
+        if isinstance(item, _SECRETS):
+            masks.add(str(item))
+            with contextlib.suppress(Exception):  # `SecretBytes`: not its str()
+                masks.add(_adapter(type(item)).dump_python(item, mode="json"))
+    masks.discard("")
     return bool(masks) and any(
         isinstance(part, str) and part in masks for part in _parts(encoded)
     )
