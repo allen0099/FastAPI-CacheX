@@ -12,9 +12,13 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field
+from types import UnionType
+from typing import Annotated
 from typing import Any
 from typing import Literal
+from typing import Union
 from typing import get_args
+from typing import get_origin
 
 from fastapi import BackgroundTasks
 from fastapi import Request
@@ -24,6 +28,7 @@ from fastapi.security import APIKeyHeader
 from pydantic import AliasChoices
 from pydantic import AliasPath
 from pydantic import BaseModel
+from pydantic import Json
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import _tags
@@ -242,13 +247,24 @@ _ANY_COOKIE = "*"
 
 
 def _models_of(annotation: object) -> list[type[BaseModel]]:
-    """The models a parameter's annotation names: itself, or in a union.
+    """The models FastAPI may read a parameter as: its annotation, or in a union.
 
-    ``Cookies | None`` too, which newer FastAPI reads as a model.
+    ``Cookies | None`` too, which newer FastAPI reads as a model. Not one in
+    a list or in ``Json[...]``: such a parameter is read by its own name.
     """
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return [annotation]
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        annotation, *metadata = get_args(annotation)
+        return [] if _is_json(metadata) else _models_of(annotation)
+    if origin not in (Union, UnionType):
+        return []
     return [model for kind in get_args(annotation) for model in _models_of(kind)]
+
+
+def _is_json(metadata: Iterable[object]) -> bool:
+    return any(Json in (each, type(each)) for each in metadata)
 
 
 def _reads_only_its_fields(param: object) -> bool:
@@ -282,7 +298,7 @@ def _reads_only_its_fields(param: object) -> bool:
                 or schema.get("config", {}).get("extra_fields_behavior") == "allow"
             ):
                 return False
-        elif kind not in ("default", "nullable", "function-after", "json"):
+        elif kind not in ("default", "nullable", "function-after"):
             return False
         return plain(schema["schema"])
 
@@ -319,8 +335,10 @@ def _cookie_names(param: object) -> set[str]:
     if isinstance(alias, str):
         names.add(alias)
     # `Annotated[Cookies, Cookie()]` reads each field as a cookie. The
-    # parameter's own name stays: some FastAPI versions read a model by it.
-    models = _models_of(getattr(info, "annotation", None))
+    # parameter's own name stays: `Json[Cookies]` is read by it, and in some
+    # FastAPI versions a union of models too.
+    json = _is_json(getattr(info, "metadata", ()))
+    models = [] if json else _models_of(getattr(info, "annotation", None))
     for model in models:
         for name, declared in model.model_fields.items():
             names |= _field_names(name, declared)

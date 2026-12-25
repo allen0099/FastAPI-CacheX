@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from pydantic import BeforeValidator
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import Json
 from pydantic import PlainValidator
 from pydantic import RootModel
 from pydantic import SkipValidation
@@ -385,6 +386,10 @@ class _CheckedCookies(BaseModel):
             marks=_DEFERRED,
         ),
         pytest.param(Annotated[_PathCookies, Cookie()], id="alias-path"),
+        pytest.param(
+            Annotated[_OtherCookies | _AllCookies | None, Cookie()],
+            id="union-with-extra-fields",
+        ),
     ],
 )
 async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
@@ -419,6 +424,11 @@ async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
         pytest.param(_PlainDeferredCookies, marks=_DEFERRED),
         _RecursiveCookies,
         _OtherCookies | None,
+        # Read by the parameter's own name, whatever the model in it can read.
+        Json[_OtherCookies] | None,
+        Json[_AllCookies] | None,
+        Json[list[_BeforeCookies]] | None,
+        Json[dict[str, _OtherCookies]] | None,
     ],
 )
 async def test_a_cookie_a_plain_model_cannot_read_does_not_count(model: Any) -> None:
@@ -432,7 +442,10 @@ async def test_a_cookie_a_plain_model_cannot_read_does_not_count(model: Any) -> 
     app.get("/me")(cache(ttl=60, debug_header=True)(me))
 
     client = TestClient(app)
+    if client.get("/me").status_code == 422:
+        pytest.skip("this FastAPI cannot read such a parameter")
     client.cookies.set("analytics", "1")
+    await BackendProxy.get().clear()
     assert _get(client, "/me")[1] == "MISS"
     assert _get(client, "/me")[1] == "HIT"
 
@@ -529,6 +542,24 @@ async def test_an_api_key_header_vary_does_not_hash_does_not_count() -> None:
     client = TestClient(app)
     assert _get(client, "/me", headers={"X-Client": "a"}) == ("a", "BYPASS")
     assert not await BackendProxy.get().get_all_keys()
+
+
+async def test_a_model_sent_as_json_is_read_by_the_name_of_the_parameter() -> None:
+    app = FastAPI()
+
+    @app.get("/me")
+    @cache(ttl=60, debug_header=True)
+    async def me(prefs: Annotated[Json[_OneCookie] | None, Cookie()] = None) -> str:
+        return repr(prefs)
+
+    client = TestClient(app)
+    alice, bob = (
+        client.get("/me", headers={"Cookie": f'prefs={{"tok":"{name}"}}'})
+        for name in ("alice", "bob")
+    )
+    # Some FastAPI versions answer both with a 422.
+    assert alice.status_code == bob.status_code
+    assert "alice" not in bob.text
 
 
 def test_a_parameter_that_cannot_be_judged_may_read_any_cookie() -> None:
