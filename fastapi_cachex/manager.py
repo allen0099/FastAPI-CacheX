@@ -392,7 +392,7 @@ class _Kept(Iterator[Any]):
 
     def _from_source(self) -> Any:
         if self.failed is not None:  # what it gave must not look like all
-            raise self.failed
+            raise self.failed.with_traceback(None)
         try:
             return next(self.source)
         except StopIteration:
@@ -594,7 +594,12 @@ def _jsonable(lent: _Lent, value: Any) -> Any:
         if lent.lend(value):
             # Not a set as a whole: its dumped models are dicts, without a hash.
             dumped = (
-                [*map(_python_dump, value)]
+                [
+                    _python_dump(each)
+                    if _declares_an_iterable(each.__class__)
+                    else each
+                    for each in value
+                ]
                 if isinstance(value, (set, frozenset, deque))
                 else _python_dump(value)
             )

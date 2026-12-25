@@ -1916,6 +1916,12 @@ class _Groups(BaseModel):
     groups: Iterable[Iterable[SecretStr]]
 
 
+class _Extra(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    values: Iterable[int] = ()
+
+
 class _TokenRows(BaseModel):
     rows: Iterable[_Tokens]
 
@@ -2039,6 +2045,10 @@ class _NumbersAndSecret(BaseModel):
         pytest.param(
             lambda: _TokenRows(rows=[_Tokens(values=[SecretStr("hunter2")])]),
             id="iterable-of-models",
+        ),
+        pytest.param(
+            lambda: _Extra(more=(each for each in [SecretStr("hunter2")])),
+            id="extra-field",
         ),
     ],
 )
@@ -2315,6 +2325,19 @@ async def test_an_endless_iterator_is_read_no_further_than_the_encoder_does(
 
     assert await cache_manager.get("k") == {"values": [0, 1]}
     assert list(itertools.islice(model.values, 3)) == [0, 1, 2]
+
+
+async def test_a_set_may_mix_dataclasses_with_other_values(
+    cache_manager: CacheManager,
+) -> None:
+    class Name(str):
+        """pydantic has no schema for it, but writes it."""
+
+        __slots__ = ()
+
+    await cache_manager.set("k", {_Credential("a"), Name("b")})
+    stored = await cache_manager.get("k")
+    assert sorted(stored, key=str) == ["b", {"token": "a", "scopes": []}]
 
 
 async def test_a_stored_dataclass_keeps_its_hash(cache_manager: CacheManager) -> None:
