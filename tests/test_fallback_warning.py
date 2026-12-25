@@ -89,6 +89,9 @@ def test_implicit_fallback_warning_names_the_fix(
     assert "BackendProxy.set(" in message
     assert "per process" in message
     assert "multiple workers" in message
+    # And that it grows without a bound, with the setting that gives it one (#659).
+    assert "no size limit" in message
+    assert "MemoryBackend(max_entries=...)" in message
 
 
 @pytest.mark.usefixtures("no_backend")

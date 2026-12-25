@@ -259,10 +259,22 @@ How it works, and what follows from it:
   per item does not leave a key behind for good. When it expires, what was
   written under the tag reads as a miss and the next write starts a new
   version: a tagged value lives at most 30 days, whatever its own TTL.
+- Storing a value does not renew the version, so every value of a busy tag is a
+  miss at the same moment, 30 days after the version was set. Stampede
+  protection (on by default) and [`coalesce`](HTTP_CACHING.md#concurrent-misses)
+  on `@cache` routes then compute each key once (`coalesce=True` once in each
+  worker, `coalesce="distributed"` once across workers). `stale_ttl` and `serve_stale`
+  do not help: a value whose tag has no version is never served, not even
+  stale. To choose the moment, call `invalidate_tags()` for the tag yourself
+  at a quiet time, less than 30 days apart: it sets a new version, which lasts
+  another 30 days. Narrower tags (`user:42` rather than `users`) also spread
+  the misses out, since each tag has its own version.
 - The same happens if a version is lost earlier (Memcached evicts under
   memory pressure, `flush_all`, a restart, or a `MemoryBackend` with
   `max_entries`, where the `tag:` keys count as entries and can be evicted).
-  Losing it can cost a miss, never serve an invalidated value.
+  Losing it costs a miss. Only if it is lost after an invalidation, while a
+  value read before that invalidation is still being computed, can that value
+  be stored and served.
 - A release before 0.6.1 does not know about tags and serves a tagged value
   until its TTL. Upgrade every worker before relying on `invalidate_tags()`.
 
@@ -295,7 +307,7 @@ manager = CacheManager(lock=False)  # compute on every concurrent miss
 3. **Waiters**: Other callers poll the cache with exponential backoff (50ms base, 1.5x factor, 500ms cap) and randomized jitter (±10%) until the value appears. When `wait_timeout` is omitted, callers wait bounded by the holder's `lock_ttl` without an arbitrary deadline.
 4. **Takeover**: If the winner fails or its lock expires, a waiting caller takes over the lock, re-checks the cache, and computes if necessary.
 5. **Re-entrancy**: Recursive calls to `get_or_set()` for the same key in the same task automatically skip locking to avoid self-deadlock.
-6. **Timeouts**: When an explicit `wait_timeout` elapses, `raise_on_timeout=False` logs a warning and falls back to direct factory computation (graceful degradation), while `raise_on_timeout=True` raises `LockTimeoutError`.
+6. **Timeouts**: When an explicit `wait_timeout` elapses, `raise_on_timeout=False` logs a warning ([at most once a minute](HTTP_CACHING.md#log-throttling)) and falls back to direct factory computation (graceful degradation), while `raise_on_timeout=True` raises `LockTimeoutError`.
 
 Ensure `lock_ttl` exceeds the expected execution time of `factory`. If `factory` outlives `lock_ttl`, the lock expires mid-run and a waiting caller may start a second computation.
 
@@ -354,7 +366,8 @@ usual.
   A backend that cannot be reached, a value that cannot be stored as JSON and
   a value that does not fit `type_` are raised as on a miss. Each failed
   refresh runs `factory` again on the next call and logs the warning
-  `Refreshing a stale value failed`, so a slow failure costs one caller its
+  `Refreshing a stale value failed`
+  ([at most once a minute](HTTP_CACHING.md#log-throttling)), so a slow failure costs one caller its
   duration each time: `stale_ttl` hides the error, not the wait. Give the
   call to the upstream inside `factory` a short timeout of its own.
 - A value whose tag was invalidated is a miss, not a stale value.

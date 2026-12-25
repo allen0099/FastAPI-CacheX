@@ -86,8 +86,16 @@ def translated(base: type[E], error: Exception, message: str | None = None) -> E
 
 
 def as_unavailable(error: Exception) -> BackendUnavailableError:
-    """``error`` as a ``BackendUnavailableError`` that is also its own type."""
-    return translated(BackendUnavailableError, error)
+    """``error`` as a ``BackendUnavailableError`` that is also its own type.
+
+    One without a text gets one: pymemcache raises a bare
+    ``MemcacheUnexpectedCloseError()`` when the server goes away, which logged
+    as ``''`` (#659).
+    """
+    message = None
+    if not str(error):
+        message = f"the connection to the cache server failed ({type(error).__name__})"
+    return translated(BackendUnavailableError, error, message)
 
 
 def translate_unavailable(

@@ -178,6 +178,60 @@ async def test_a_failing_refresh_returns_the_stale_value(
     assert await _get(manager, factory) == "run 3"
 
 
+async def test_failing_refreshes_warn_once_a_minute_whatever_the_key(
+    manager: CacheManager,
+    factory: _Factory,
+    clock: _Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every call logged a warning while the upstream was down (#659)."""
+    for n in range(3):
+        await manager.get_or_set(f"k{n}", factory, ttl=TTL, stale_ttl=TTL)
+    clock.now += TTL + 1
+    factory.fail = True
+
+    with caplog.at_level(logging.WARNING, logger="fastapi_cachex.manager"):
+        for n in range(3):
+            await manager.get_or_set(f"k{n}", factory, ttl=TTL, stale_ttl=TTL)
+
+        async def other() -> None:
+            raise LookupError
+
+        # Another upstream, going by how it fails, is not hidden.
+        await manager.get_or_set("k0", other, ttl=TTL, stale_ttl=TTL)
+
+    assert [r.args[0] for r in caplog.records if r.args] == [  # type: ignore[index]
+        "RuntimeError",
+        "LookupError",
+    ]
+
+
+async def test_a_refresh_lock_that_cannot_be_released_warns_once_a_minute(
+    manager: CacheManager,
+    factory: _Factory,
+    clock: _Clock,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in ("a", "b"):
+        await manager.get_or_set(key, factory, ttl=TTL, stale_ttl=TTL)
+    clock.now += TTL + 1
+    released = CacheLock.release
+
+    async def release(self: CacheLock) -> bool:
+        await released(self)
+        raise RuntimeError
+
+    monkeypatch.setattr(CacheLock, "release", release)
+    with caplog.at_level(logging.WARNING, logger="fastapi_cachex.manager"):
+        for key in ("a", "b"):
+            await manager.get_or_set(key, factory, ttl=TTL, stale_ttl=TTL)
+
+    assert [
+        "Failed to release the refresh lock" in r.getMessage() for r in caplog.records
+    ] == [True]
+
+
 async def test_a_failed_refresh_is_a_miss_and_a_stale_event(
     manager: CacheManager, factory: _Factory, clock: _Clock
 ) -> None:

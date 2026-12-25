@@ -489,16 +489,17 @@ With `stale="revalidate"`:
 - A `HEAD` request is answered from the stale entry and starts no refresh,
   since its response is never stored.
 - If the refresh fails (the handler raises, or its response is one that is not
-  stored), a warning is logged, the stale entry stays, and the next request
-  tries again.
+  stored), a warning is logged ([at most once a minute](#log-throttling)), the
+  stale entry stays, and the next request tries again.
 
 With `stale="error"`, an `HTTPException` below 500 is the handler's answer and
 is sent as it is: a 404 is not a failure. The same goes for an exception the
 application has registered a handler for with `add_exception_handler`, which
 turns it into a response of its own. Without a stale entry (a cold key, or one
-past the window) the error is sent as it is. Each fallback logs one warning
-line. With `coalesce=True`, requests that find the entry stale at the same
-time run the handler once, as for a miss.
+past the window) the error is sent as it is. A fallback logs one warning
+line, [at most once a minute](#log-throttling). With `coalesce=True`,
+requests that find the entry stale at the same time run the handler once, as
+for a miss.
 
 `serve_stale=True` needs `stale`, `stale_ttl` and a positive `ttl`, and is
 rejected together with `private=True`, `no_cache=True` or
@@ -779,6 +780,27 @@ async def report():
 
 This only covers `@cache`. `invalidate()`, `CacheManager` and `CacheLock` still
 raise backend errors to the caller.
+
+#### Warnings during an outage {#log-throttling}
+
+The other warnings that repeat for as long as something is down follow the same
+rule as the backend failures above: at most once a minute in each process, the
+others at `DEBUG` and counted into the next warning. Before 0.7.5 each was
+logged every time, some with a traceback.
+
+- On `fastapi_cachex.cache`, once a minute for each handler and the path
+  it was declared with (a router included under several prefixes may count as
+  one): a handler that failed or
+  answered 5xx while a [stale entry](#serving-stale-responses) was served, a
+  refresh that failed or was not stored, and a wait for another worker that
+  took too long. A handler that fails in another way (another exception type)
+  is logged at once. Once a minute for the process: a lock of
+  [`coalesce="distributed"`](#concurrent-misses) that could not be released.
+- On `fastapi_cachex.manager`: a stale value whose refresh failed (once a minute
+  for each exception type), a stampede
+  lock that could not be released, and a `wait_timeout` that ran out.
+- On `fastapi_cachex.lock`: a renewal or a withdrawn claim that failed
+  ([Distributed lock](LOCK.md)).
 
 ## Cache keys
 
@@ -1462,6 +1484,13 @@ was stored under.
   [Invalidating a group of values with tags](APP_CACHE.md#group-invalidation-on-memcached),
   which also covers what happens when a tag's version is lost and during an
   upgrade from a release without tags.
+- A tag's version expires 30 days after it was set, and every entry of the tag
+  is then a miss at the same moment, however recently it was stored. Use
+  [`coalesce`](#concurrent-misses) on expensive routes, so that the handler
+  runs once per key then; `serve_stale` does not help, as an entry whose tag
+  has no version is never served. See
+  [the application cache](APP_CACHE.md#group-invalidation-on-memcached) for
+  how to choose the moment yourself.
 
 ### Invalidating a single cached route
 
@@ -1695,6 +1724,14 @@ add_routes(
 Both routes list only route entries (keys in the `http:v3|scheme|method|host|path|query`
 format); `CacheManager` and lock keys are skipped, and so are
 keys from a `key_builder` that does not use `build_cache_key()`.
+
+Each request to either route reads the whole cache: every entry under the
+backend's prefix is loaded into the memory of the process that answers, its
+body and the skipped `CacheManager` values included, and there is no paging. On
+a large Redis that is slow, and takes about as much memory as the cache holds.
+Open the routes when you need to look, and do not let a dashboard or a health
+check poll them; to watch the cache continuously,
+[count its events](#counting-hits-and-misses).
 
 > [!WARNING]
 > **These routes have no authentication of their own.** `include_in_schema=False`

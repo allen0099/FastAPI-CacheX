@@ -11,6 +11,7 @@ from datetime import timedelta
 
 import pytest
 
+from fastapi_cachex._throttle import _failure_log
 from fastapi_cachex.backends.memory import MemoryBackend
 from fastapi_cachex.lock import CacheLock
 from fastapi_cachex.types import CacheEntry
@@ -135,6 +136,63 @@ async def test_a_backend_that_stays_down_for_a_ttl_means_the_lock_is_lost(
     assert "could not renew" in caplog.text
     backend.fail = False
     await lock.release()
+
+
+async def test_failed_renewals_warn_once_a_minute_but_each_lost_lock_is_named(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every failed renewal of every lock logged its traceback (#659)."""
+    backend = CountingBackend()
+    locks = [
+        CacheLock(f"job:{n}", ttl=1, backend=backend, auto_extend=True)
+        for n in range(3)
+    ]
+    for lock in locks:
+        await lock.acquire()
+    backend.fail = True
+
+    with caplog.at_level(logging.DEBUG, logger="fastapi_cachex.lock"):
+        await asyncio.sleep(1.5)
+
+    failed = [r for r in caplog.records if "could not renew" in r.getMessage()]
+    assert len(failed) >= 6
+    [warning] = [r for r in failed if r.levelno == logging.WARNING]
+    assert "(ConnectionError: 'backend unreachable')" in warning.getMessage()
+    assert warning.exc_info
+    lost = [r.getMessage() for r in caplog.records if "lost its lock" in r.getMessage()]
+    assert len(lost) == 3
+    for lock in locks:
+        assert any(log_ref(lock.key) in message for message in lost)
+        await lock.release()
+
+
+async def test_acquiring_during_an_outage_warns_once_a_minute(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each failed acquire() withdraws its claim, which fails as well (#659)."""
+
+    class Down(MemoryBackend):
+        async def set_if_absent(self, *args: object, **kwargs: object) -> bool:
+            raise ConnectionError
+
+        async def delete_if_equals(self, *args: object, **kwargs: object) -> bool:
+            raise ConnectionError
+
+    with caplog.at_level(logging.WARNING, logger="fastapi_cachex.lock"):
+        for n in range(4):
+            with pytest.raises(ConnectionError):
+                await CacheLock(f"job:{n}", backend=Down()).acquire()
+        # A minute passes.
+        [(what, (logged_at, count))] = _failure_log.items()
+        _failure_log[what] = (logged_at - 61, count)
+        with pytest.raises(ConnectionError):
+            await CacheLock("job", backend=Down()).acquire()
+
+    first, second = caplog.records
+    assert first.exc_info
+    assert "more since" not in first.getMessage()
+    assert "(3 more since the last warning, at DEBUG)" in second.getMessage()
+    assert second.exc_info
 
 
 async def test_a_failed_renewal_is_retried() -> None:

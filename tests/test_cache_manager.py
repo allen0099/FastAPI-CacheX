@@ -976,11 +976,15 @@ async def test_stampede_protection_crashed_winner_timeout_fallback(
             raise_on_timeout=False,
         )
 
+        await manager.delete("stuck_key")
+        # At most one such warning a minute (#659).
+        await manager.get_or_set("stuck_key", factory, wait_timeout=1.0)
+
     assert result == "fallback_value"
-    assert calls == 1
-    assert any(
+    assert calls == 2
+    assert [
         "Cache stampede wait timeout exceeded" in r.getMessage() for r in caplog.records
-    )
+    ] == [True]
     await lock.release()
 
 
@@ -1235,12 +1239,14 @@ async def test_stampede_protection_release_failure_logged_not_propagated(
         caplog.at_level(logging.WARNING, logger="fastapi_cachex.manager"),
     ):
         result = await manager.get_or_set("release_fail", lambda: "success", lock=True)
+        # At most one such warning a minute (#659).
+        await manager.get_or_set("release_fail_2", lambda: "success", lock=True)
 
     assert result == "success"
-    assert any(
+    assert [
         "Failed to release stampede protection lock" in r.getMessage()
         for r in caplog.records
-    )
+    ] == [True]
 
 
 async def test_stampede_protection_release_failure_preserves_factory_exception(

@@ -55,6 +55,10 @@ from ._stored_response import _etag_matches
 from ._stored_response import _fresh_not_modified
 from ._stored_response import _is_cacheable_status
 from ._stored_response import _not_modified
+from ._throttle import failures_to_report
+from ._throttle import kind_of
+from ._throttle import more_text
+from ._throttle import warn_throttled
 from ._vary import VaryNormaliser
 from ._vary import _is_secret_header
 from ._vary import _vary_components
@@ -136,15 +140,6 @@ def _as_get(request: Request) -> Request:
     return Request({**request.scope, "method": "GET"}, request.receive)
 
 
-# A failure of one kind ("read failed; serving uncached") is logged at WARNING
-# at most once per interval; the ones in between go to DEBUG and are counted
-# into the next warning. During an outage every request failed and logged,
-# which turned a cache outage into a log flood (#583).
-_FAILURE_LOG_INTERVAL = 60.0
-# what -> (when it was last logged at WARNING, failures since then)
-_failure_log: dict[str, tuple[float, int]] = {}
-
-
 def _log_backend_failure(
     what: str, request: Request, cache_key: str, error: Exception
 ) -> None:
@@ -157,10 +152,8 @@ def _log_backend_failure(
     could otherwise put a CR/LF into the log.
     """
     key_ref = log_ref(cache_key)
-    now = time.monotonic()
-    last = _failure_log.get(what)
-    if last is None or now - last[0] >= _FAILURE_LOG_INTERVAL:
-        _failure_log[what] = (now, 0)
+    count = failures_to_report(what)
+    if count is not None:
         logger.warning(
             "Cache backend %s. method=%s path=%r key_ref=%s error=%s: %r%s",
             what,
@@ -172,12 +165,8 @@ def _log_backend_failure(
             # The message itself as %r, so a CR/LF in it cannot split the line.
             type(error).__name__,
             error_text(error),
-            ""
-            if last is None or not last[1]
-            else f" ({last[1]} more since the last warning, at DEBUG)",
+            more_text(count),
         )
-    else:
-        _failure_log[what] = (last[0], last[1] + 1)
     logger.debug(
         "Cache backend %s; key_ref=%s error=%s: %r key=%s",
         what,
@@ -795,6 +784,17 @@ class _Route:
             for name, normaliser in self.vary_names.items()
         )
 
+    def _source(self, request: Request) -> tuple["_Route", str | None]:
+        """What a throttled warning about the handler is counted under (#659).
+
+        The path alone is not enough: under ``include_router(prefix=...)`` it
+        is the route's own part, so ``/users/{id}`` and ``/orders/{id}`` have
+        the same one. Not ``_route_template()``, which can hold a value from
+        the requested path, such as the ``007`` of a mount path's ``{n:int}``.
+        """
+        path = getattr(request.scope.get("route"), "path", None)
+        return self, path if isinstance(path, str) else None
+
     @property
     def skips_backend(self) -> bool:
         """Whether no request to this route reads or writes the backend.
@@ -1253,11 +1253,13 @@ class _Route:
                     return
             await self._replace_stale(call, backend, cache_key)
         except Exception as e:  # noqa: BLE001 - there is no response to fail
-            logger.warning(
+            warn_throttled(
+                logger,
                 "Refreshing the stale entry failed (%s: %r); path=%r",
                 type(e).__name__,
                 error_text(e),
                 call.request.url.path,
+                source=(*self._source(call.request), kind_of(e)),
             )
         finally:
             _release_refresh(backend, cache_key)
@@ -1293,10 +1295,12 @@ class _Route:
                 body=body,  # type: ignore[arg-type]
             )
         else:
-            logger.warning(
+            warn_throttled(
+                logger,
                 "Refresh not stored (%s); the stale entry stays; path=%r",
                 reason,
                 call.request.url.path,
+                source=self._source(call.request),
             )
         if response.background is not None:
             # The handler's own task: nothing sends this response to run it.
@@ -1331,18 +1335,22 @@ class _Route:
             if fallback is None or not self._is_failure(call.request, e):
                 raise
             # One line, no traceback: a failing upstream fails every request.
-            logger.warning(
+            warn_throttled(
+                logger,
                 "Handler failed (%s: %r); serving the stale entry; path=%r",
                 type(e).__name__,
                 error_text(e),
                 call.request.url.path,
+                source=(*self._source(call.request), kind_of(e)),
             )
             return None
         if fallback is not None and rendered[0].status_code >= _SERVER_ERROR:
-            logger.warning(
+            warn_throttled(
+                logger,
                 "Handler answered %s; serving the stale entry; path=%r",
                 rendered[0].status_code,
                 call.request.url.path,
+                source=self._source(call.request),
             )
             return None
         return rendered
@@ -1455,11 +1463,13 @@ class _Route:
             deadline = time.monotonic() + _LOCK_WAIT_MAX
             while await lock.locked():
                 if time.monotonic() >= deadline:
-                    logger.warning(
+                    warn_throttled(
+                        logger,
                         "Another worker still renders after %ss; rendering "
                         "too; path=%r",
                         _LOCK_WAIT_MAX,
                         call.request.url.path,
+                        source=self._source(call.request),
                     )
                     break
                 waited = True
@@ -1659,7 +1669,8 @@ async def _release_lock(lock: CacheLock) -> None:
     try:
         await asyncio.shield(release)
     except Exception as e:  # noqa: BLE001 - there is nothing left to fail
-        logger.warning(
+        warn_throttled(
+            logger,
             "Releasing the miss lock failed (%s: %r); it expires in %ss",
             type(e).__name__,
             error_text(e),
