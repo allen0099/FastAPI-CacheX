@@ -46,6 +46,7 @@ from . import _stored_response
 from . import _tags
 from ._coalesce import _claim_refresh
 from ._coalesce import _release_refresh
+from ._throttle import kind_of
 from ._throttle import warn_throttled
 from .backends.base import BaseCacheBackend
 from .backends.base import validate_ttl
@@ -982,7 +983,7 @@ class CacheManager:
                 log_ref(key),
                 # The factory is a wrapper by now, so tell upstreams apart by
                 # how they fail.
-                source=type(e).__qualname__,
+                source=kind_of(e),
             )
             return stale
         finally:

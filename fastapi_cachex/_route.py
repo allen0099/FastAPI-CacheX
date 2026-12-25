@@ -52,6 +52,7 @@ from ._stored_response import _fresh_not_modified
 from ._stored_response import _is_cacheable_status
 from ._stored_response import _not_modified
 from ._throttle import failures_to_report
+from ._throttle import kind_of
 from ._throttle import more_text
 from ._throttle import warn_throttled
 from ._vary import VaryNormaliser
@@ -1132,7 +1133,7 @@ class _Route:
                 type(e).__name__,
                 error_text(e),
                 call.request.url.path,
-                source=(*self._source(call.request), type(e).__qualname__),
+                source=(*self._source(call.request), kind_of(e)),
             )
         finally:
             _release_refresh(backend, cache_key)
@@ -1214,7 +1215,7 @@ class _Route:
                 type(e).__name__,
                 error_text(e),
                 call.request.url.path,
-                source=(*self._source(call.request), type(e).__qualname__),
+                source=(*self._source(call.request), kind_of(e)),
             )
             return None
         if fallback is not None and rendered[0].status_code >= _SERVER_ERROR:

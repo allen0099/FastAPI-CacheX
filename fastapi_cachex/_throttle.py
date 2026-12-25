@@ -32,6 +32,11 @@ def failures_to_report(what: str, source: Hashable = None) -> int | None:
     return 0 if last is None else last[1]
 
 
+def kind_of(error: BaseException) -> str:
+    """An exception's type, as a ``source``: with its module, as names repeat."""
+    return f"{type(error).__module__}.{type(error).__qualname__}"
+
+
 def more_text(count: int) -> str:
     """The end of a warning: the ``count`` failures it also stands for."""
     return f" ({count} more since the last warning, at DEBUG)" if count else ""

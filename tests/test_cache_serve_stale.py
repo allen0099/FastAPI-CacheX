@@ -484,6 +484,13 @@ def test_a_failing_handler_warns_once_a_minute_per_route(
 
     logged = [r for r in caplog.records if message in r.getMessage()]
     assert len(logged) == 5
+    if isinstance(failure, Exception):
+        # Another way to fail is not hidden, even one with the same name.
+        failure = type("RuntimeError", (Exception,), {})("bug")
+        caplog.clear()
+        client.get("/other")
+        assert "bug" in caplog.records[0].getMessage()
+        assert caplog.records[0].levelno == logging.WARNING
     # One for the route, whatever the path; another route's is not hidden.
     warnings = [r.getMessage() for r in logged if r.levelno == logging.WARNING]
     assert ["'/item/0'" in warnings[0], "'/other'" in warnings[1]] == [True, True]

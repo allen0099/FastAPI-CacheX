@@ -168,8 +168,11 @@ async def test_a_failed_release_is_logged_on_one_line(
     monkeypatch.setattr(CacheLock, "release", release)
 
     assert (await _get(client)).status_code == 200
+    await BackendProxy.get().clear()
+    assert (await _get(client)).status_code == 200
 
-    assert "Releasing the miss lock failed" in caplog.text
+    # At most one such warning a minute (#659).
+    assert caplog.text.count("Releasing the miss lock failed") == 1
     assert "\nforged line" not in caplog.text  # the message is logged with %r
 
 
@@ -298,7 +301,10 @@ async def test_a_waiter_gives_up_on_a_worker_that_never_finishes(
     assert (response.status_code, handler.locked) == (200, [True])
     assert polls.count > 1
     assert await _locked()
-    assert "Another worker still renders" in caplog.text
+    await BackendProxy.get().delete(KEY)
+    await _get(client)
+    # At most one such warning a minute (#659).
+    assert caplog.text.count("Another worker still renders") == 1
     assert "path='/items'" in caplog.text
     await other.release()
 

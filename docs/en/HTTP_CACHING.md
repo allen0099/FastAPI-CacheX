@@ -733,7 +733,7 @@ others at `DEBUG` and counted into the next warning. Before 0.7.5 each was
 logged every time, some with a traceback.
 
 - On `fastapi_cachex.cache`, once a minute for each handler and path
-  template (a router included under two prefixes counts once): a handler that failed or
+  template: a handler that failed or
   answered 5xx while a [stale entry](#serving-stale-responses) was served, a
   refresh that failed or was not stored, and a wait for another worker that
   took too long. A handler that fails in another way (another exception type)
