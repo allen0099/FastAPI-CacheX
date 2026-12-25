@@ -14,18 +14,21 @@ from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
 from typing import Literal
+from typing import get_args
 
 from fastapi import BackgroundTasks
 from fastapi import Request
 from fastapi import Response
 from fastapi.security import APIKeyCookie
 from fastapi.security import APIKeyHeader
+from pydantic import AliasChoices
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import _tags
 from ._arguments import _BYPASS_WARNING
 from ._arguments import _UNKEYED_CALLER_WARNING
+from ._arguments import _UNKEYED_INPUT_WARNING
 from ._arguments import _UNKEYED_VARY_WARNING
 from ._arguments import _BypassWarner
 from ._cache_control import _NO_STORE
@@ -45,6 +48,7 @@ from ._rendering import _respond
 from ._stored_response import _UNCACHEABLE_HEADERS
 from ._stored_response import _age_headers
 from ._stored_response import _append_headers
+from ._stored_response import _could_be_stored
 from ._stored_response import _entry_age
 from ._stored_response import _entry_for
 from ._stored_response import _etag_matches
@@ -219,10 +223,14 @@ async def _read_entry(
 ) -> tuple[CacheEntry | None, bool]:
     """Read the entry under ``cache_key`` and whether the read worked.
 
-    A failed read is a miss if failing open.
+    A failed read is a miss if failing open, and so is an entry ``@cache``
+    could not have stored: someone else wrote it (#658).
     """
     try:
         entry = await backend.get(cache_key)
+        if entry is not None and not _could_be_stored(entry):
+            logger.debug("Not an entry @cache stores; key=%s", cache_key)
+            entry = None
         if (
             entry is not None
             and entry.tags
@@ -274,16 +282,52 @@ def _cookie_names(param: object) -> set[str]:
     return names
 
 
+def _header_names(param: object) -> list[str]:
+    """The headers a ``Header()`` parameter reads, or a model's fields read (#657).
+
+    By the names FastAPI looks up: ``validation_alias`` or ``alias``, else the
+    field's own with the underscores converted. The ``alias`` of a parameter
+    is converted already.
+    """
+
+    def aliases(info: object, default: str) -> list[str]:
+        alias = getattr(info, "validation_alias", None)
+        if isinstance(alias, AliasChoices):
+            return [choice for choice in alias.choices if isinstance(choice, str)]
+        if isinstance(alias, str):
+            return [alias]
+        return [getattr(info, "alias", None) or default]
+
+    info = getattr(param, "field_info", None)
+    annotation = getattr(info, "annotation", None)
+    # `Headers | None` too, which newer FastAPI reads as a model.
+    for kind in (annotation, *get_args(annotation)):
+        if isinstance(kind, type) and issubclass(kind, BaseModel):
+            convert = getattr(info, "convert_underscores", True)
+            return [
+                alias.replace("_", "-")
+                if alias == name and getattr(field, "convert_underscores", convert)
+                else alias
+                for name, field in kind.model_fields.items()
+                for alias in aliases(field, name)
+            ]
+    return aliases(info, getattr(param, "alias", ""))
+
+
 def _route_credentials(route: object) -> tuple[tuple[str, str], ...]:
-    """The API keys and cookies the dependencies of ``route`` identify callers by.
+    """What the dependencies of ``route`` identify callers by, or read otherwise.
 
     ``("header", name)`` for FastAPI's ``APIKeyHeader``, ``("cookie", name)``
     for ``APIKeyCookie`` and every cookie a ``Cookie()`` parameter reads,
     anywhere in the dependency tree, including the router's and the app's
     ``dependencies=`` (#574). An API key in the query string is in the key
     already, and the HTTP schemes (``HTTPBearer``, ``OAuth2PasswordBearer``,
-    ...) send ``Authorization``. A value read with ``Header()`` is not
-    recognised.
+    ...) send ``Authorization``.
+
+    A ``Header()`` parameter gives ``("header-param", name)`` in lower case,
+    and body parameters give one ``("body", "")``. Neither counts as a
+    credential, since a header may be anything (``Accept-Language``): they
+    are only warned about when the key leaves them out (#657).
     """
     found: list[tuple[str, str]] = []
     pending = [getattr(route, "dependant", None)]
@@ -298,12 +342,33 @@ def _route_credentials(route: object) -> tuple[tuple[str, str], ...]:
             found.append(("cookie", call.model.name))
         for param in dependant.cookie_params:
             found.extend(("cookie", name) for name in _cookie_names(param))
+        for param in dependant.header_params:
+            found.extend(("header-param", n.lower()) for n in _header_names(param))
+        if dependant.body_params:
+            found.append(("body", ""))
         pending.extend(dependant.dependencies)
     return tuple(found)
 
 
 # Routes one decorated function remembers the credentials of.
 _MAX_REMEMBERED_ROUTES = 256
+
+
+# `Header()` parameters not worth a warning: the host is in the key, a request
+# with `Authorization` bypasses the backend unless the route provides for it,
+# `@cache` handles the next two itself, and the rest only ask for a 304 or a
+# 206, which are never stored, in place of the full response.
+_HANDLED_HEADERS = frozenset(
+    {
+        "host",
+        "authorization",
+        "cache-control",
+        "if-none-match",
+        "if-modified-since",
+        "if-range",
+        "range",
+    }
+)
 
 
 def _effective_route(request: Request) -> object:
@@ -319,6 +384,19 @@ def _effective_route(request: Request) -> object:
         if getattr(context, "dependant", None) is not None:
             return context
     return request.scope.get("route")
+
+
+def _has_authenticated_user(request: Request) -> bool:
+    """Whether ``AuthenticationMiddleware`` authenticated the caller (#657).
+
+    From the scope: ``request.user`` asserts that the middleware is installed.
+    ``is True`` and the ``except``, since the user may be any object of the
+    application's, and a request must not fail for a warning.
+    """
+    try:
+        return getattr(request.scope.get("user"), "is_authenticated", None) is True
+    except Exception:  # noqa: BLE001 - whatever the user's property raises
+        return False
 
 
 def _not_loaded(session: Any) -> bool:
@@ -644,8 +722,8 @@ class _Route:
         default_factory=dict
     )
 
-    def _credentials(self, request: Request) -> list[tuple[str, str]]:
-        """``_request_credentials`` for ``request``, with this route's API keys."""
+    def _inputs(self, request: Request) -> tuple[tuple[str, str], ...]:
+        """``_route_credentials`` of the route answering ``request``."""
         route = _effective_route(request)
         known = self.route_credentials.get(id(route))
         if known is None or known[0] is not route:
@@ -657,7 +735,48 @@ class _Route:
                 route,
                 _route_credentials(route),
             )
-        return _request_credentials(request, known[1])
+        return known[1]
+
+    def _warn_unkeyed_inputs(self, request: Request) -> None:
+        """Warn about what the route reads and the default key leaves out (#657).
+
+        ``public`` says the response is the same whoever asks. That answers
+        for ``request.user`` and a header named like a credential, as it does
+        for an ``APIKeyHeader``, but not for ``Accept-Language`` or a body.
+        """
+        inputs = self._inputs(request)
+        for where, name in inputs:
+            if where == "body":
+                self.warn_bypass(request, "the request body", _UNKEYED_INPUT_WARNING)
+            elif (
+                where == "header-param"
+                and name not in _HANDLED_HEADERS
+                and not any(name == keyed.lower() for keyed in self.vary_names)
+                # Also read by an `APIKeyHeader`: a credential already.
+                and not any(
+                    kind == "header" and name == key.lower() for kind, key in inputs
+                )
+                and not (self.public and _is_secret_header(name))
+            ):
+                self.warn_bypass(
+                    request,
+                    f"the {name} header (read with Header())",
+                    _UNKEYED_INPUT_WARNING,
+                )
+        if (
+            not self.public
+            and _has_authenticated_user(request)
+            # Unless the key holds the header that presumably says who it is.
+            and not any(
+                name in request.headers and self._keys_caller(name.lower())
+                for name in self.vary_names
+            )
+        ):
+            self.warn_bypass(
+                request,
+                "request.user (set by AuthenticationMiddleware)",
+                _UNKEYED_INPUT_WARNING,
+            )
 
     def _keys_caller(self, header: str) -> bool:
         """Whether the key tells apart the callers that ``header`` identifies.
@@ -761,7 +880,11 @@ class _Route:
         # downstream keys on the URL alone (#372). It lifts it only when the
         # key tells the callers apart, and an API key or cookie the route's
         # dependencies identify callers by counts as a credential too (#574).
-        credentials = [] if self.private or self.public else self._credentials(req)
+        credentials = (
+            []
+            if self.private or self.public
+            else _request_credentials(req, self._inputs(req))
+        )
         cache_control = (
             self.private_cache_control if credentials else self.cache_control
         )
@@ -809,6 +932,9 @@ class _Route:
             logger.debug("Request no-store; bypassing for path=%s", req.url.path)
             call.reason = "request-no-store"
             return await self._uncached(call, cache_control)
+        # A `no_cache` route never serves what it stored to another caller.
+        if self.default_key and not self.no_cache:
+            self._warn_unkeyed_inputs(req)
         return await self._cached(
             call, backend, cache_control, refresh=asked == "no-cache"
         )

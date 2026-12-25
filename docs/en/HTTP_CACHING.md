@@ -207,6 +207,14 @@ through and never cached, so a transient error cannot replace or poison the last
 good entry. `206 Partial Content` is excluded as well, since its body is only
 meaningful for the `Range` request that produced it.
 
+An entry read back is checked against the same rules, so that whoever else can
+write to the cache server cannot make a route answer with a redirect, a cookie
+or smuggled header lines. An entry with any other status, a `Set-Cookie`, an
+invalid header name, or a CR, LF, NUL or non-latin-1 character in a header
+value counts as a miss: the handler runs and its response replaces the entry.
+The body and the other headers are still replayed as stored, so keep the
+server reachable for your app only (#658).
+
 A response that belongs to one caller is never stored either (#296):
 
 - **The request carries `Authorization` or session data.** As RFC 9111 §3.5 requires of a
@@ -656,6 +664,45 @@ logging.getLogger("fastapi_cachex.cache").setLevel(logging.ERROR)
 
 That also hides the backend-failure warnings described below, so prefer
 `private=True` where it fits.
+
+### Inputs the key leaves out {#unkeyed-inputs}
+
+Other inputs do not bypass the backend, because the response may not depend on
+them. With the default key, callers who differ in one share an entry. The first
+request that reads the backend on such a route is logged at `WARNING`, once per
+route and input, for:
+
+- a header read with `Header()` anywhere in the dependency tree, the fields of
+  a `Header()` model included, that is not in `vary`. Left out are `Host`
+  (part of the key), `Authorization` (it bypasses the backend unless the route
+  provides for it), `Cache-Control`, `If-None-Match`, `If-Modified-Since`,
+  `Range` and `If-Range`;
+- a body parameter declared on a route that answers GET;
+- `request.user`, once Starlette's `AuthenticationMiddleware` has
+  authenticated a caller, unless `vary` lists a
+  [credential header](#credential-headers-are-hashed) the request sends.
+
+```text
+@cache keeps one entry of route '/greeting' for requests that differ in the accept-language header (read with Header()): the cache key does not hold it. If the response depends on it, one caller's response is served to the next: put it into the key (a header with @cache(vary=...), anything else with a key_builder), or set private=True. If it does not, key_builder=default_key_builder silences this, but not on a cache_authorized=True route, where that shares one entry between all callers. Logged once per route and input.
+```
+
+It is only a warning: what is stored and served does not change, and no value
+is ever logged. `public=True` says the response is the same whoever asks, so it
+silences the warning for `request.user` and for headers named like a credential
+(`X-API-Key`), but not for `Accept-Language` or a body. A route that never
+serves a stored entry (`private`, `no_store`, `no_cache`, no positive `ttl`) or
+that has a `key_builder` is not checked.
+
+If the response does not depend on the input (a request ID that is only
+logged, say), pass `key_builder=default_key_builder`: the keys stay the same.
+With `sort_query=False`, pass
+`key_builder=lambda request: build_cache_key(request, sort_query=False)`
+instead. Do not do this on a `cache_authorized=True` route, where a
+`key_builder` is trusted to tell the callers apart.
+
+An input read in any other way is not noticed: `request.headers`,
+`request.cookies` or `await request.body()` in the handler, or a value your
+middleware puts into `request.state`.
 
 ### When the backend fails
 
@@ -1129,7 +1176,9 @@ request it is given selects.
 > `Cookie()` parameter or `APIKeyCookie`, or a token header read with
 > `Header()` instead of `APIKeyHeader`, triggers no bypass: a plain `@cache`
 > serves the first caller's response to everyone, so use one of the two
-> options above.
+> options above. A `Header()` parameter and an authenticated `request.user`
+> are at least logged once, see
+> [Inputs the key leaves out](#unkeyed-inputs).
 
 ```python
 from fastapi import HTTPException
