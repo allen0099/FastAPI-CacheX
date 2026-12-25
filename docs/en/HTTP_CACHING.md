@@ -1348,8 +1348,9 @@ When identity comes from a cookie `@cache` cannot see (one your middleware
 reads directly), nothing marks the request as credentialed and the decorator's
 header goes out unchanged: set `private=True` (option 1), or send
 `Vary: Cookie` yourself if a shared cache may store it. The same
-goes for a route that reads the session: Starlette's `SessionMiddleware` adds
-the header only if the session was read, which a hit does not do. Add it in a
+goes for a route that reads the session: Starlette's `SessionMiddleware`
+adds the header only if the session was read (before Starlette 1.0, never), and
+a hit does not run the handler that reads it. Add it in a
 middleware of your own: with the default key, a response whose handler sets
 it is not stored.
 

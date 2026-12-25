@@ -682,7 +682,7 @@ async def my_dashboard(user: CurrentUser):
     return build_dashboard(user)
 ```
 
-依使用者區分的項目只存在於你的後端。應用程式前方的共用快取（CDN、反向代理）只看得到 URL，因此即使設定了 `cache_authorized`，對帶有 `Authorization` 或 Session 資料的請求的每個回應仍帶有 `private`。若身分來自 `@cache` 看不到的 Cookie（由你的中介軟體直接讀取），沒有任何條件會把請求標記為帶有憑證，裝飾器的標頭會原樣送出：請設定 `private=True`（做法 1），或在共用快取可能儲存它時自行送出 `Vary: Cookie`。讀取 Session 的路由也一樣：Starlette 的 `SessionMiddleware` 只在 Session 被讀取過時才加上這個標頭，而命中時不會讀取。請在你自己的中介軟體中加上它：使用預設的快取鍵時，由 handler 設定這個標頭的回應不會被儲存。
+依使用者區分的項目只存在於你的後端。應用程式前方的共用快取（CDN、反向代理）只看得到 URL，因此即使設定了 `cache_authorized`，對帶有 `Authorization` 或 Session 資料的請求的每個回應仍帶有 `private`。若身分來自 `@cache` 看不到的 Cookie（由你的中介軟體直接讀取），沒有任何條件會把請求標記為帶有憑證，裝飾器的標頭會原樣送出：請設定 `private=True`（做法 1），或在共用快取可能儲存它時自行送出 `Vary: Cookie`。讀取 Session 的路由也一樣：Starlette 的 `SessionMiddleware` 只在 Session 被讀取過時才加上這個標頭（Starlette 1.0 之前則一律不加），而命中時不會執行讀取它的 handler。請在你自己的中介軟體中加上它：使用預設的快取鍵時，由 handler 設定這個標頭的回應不會被儲存。
 
 > [!CAUTION]
 > key builder 決定了誰能看到誰的資料，因此它讀取的身分必須來自已經驗證過的來源：已檢查權杖中的 claim、你的依賴項解析出的使用者，或驗證中介軟體寫入 `request.state` 的值。
