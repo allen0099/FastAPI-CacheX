@@ -219,6 +219,9 @@ def cache(
             ``password`` (``X-API-Key``), are keyed on ``sha256:<hex digest>`` of
             the value rather than the value, so no token or session cookie
             appears in the key; missing or empty, they stay ``name=``.
+            ``set_vary_secret()`` makes it a keyed digest,
+            ``hmac-sha256:<hex digest>``, which a guess cannot be tested
+            against without the secret.
             A normalised value is hashed the same way. Listing ``Cookie``
             without a normaliser emits a ``UserWarning`` when the decorator
             is applied, since every visitor then gets their own entry.

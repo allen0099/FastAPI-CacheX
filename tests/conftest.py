@@ -13,6 +13,7 @@ import pytest_asyncio
 from fastapi_cachex import manager
 from fastapi_cachex import set_enabled
 from fastapi_cachex import set_event_handler
+from fastapi_cachex import set_vary_secret
 from fastapi_cachex._coalesce import _IN_FLIGHT
 from fastapi_cachex._coalesce import _REFRESHING
 from fastapi_cachex._route import _failure_log
@@ -198,6 +199,8 @@ def reset_proxy_singletons():
         proxy.set(None)
     # On for every test, whatever the developer's shell exports (#557).
     set_enabled(True)
+    # Off for every test, for the same reason (#638).
+    set_vary_secret(None)
     # Each test sees the once-per-class non-atomic warning afresh (#579).
     _warned_fallbacks.clear()
     _failure_log.clear()

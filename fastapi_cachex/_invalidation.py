@@ -81,7 +81,8 @@ async def invalidate(
             those headers is deleted; ``clear_path()`` clears every variant of a path.
             Credential headers (``Authorization``, ``Cookie``, ...) are
             hashed exactly as ``@cache`` hashes them, so pass a request
-            carrying the same header value.
+            carrying the same header value, and in another process set the
+            same ``set_vary_secret()``, if the app sets one.
         sort_query: The target route's ``sort_query``. By default the query
             is sorted as ``@cache`` sorts it, so ``?b=2&a=1`` deletes the
             entry stored for ``?a=1&b=2``. It is not read from the route: for

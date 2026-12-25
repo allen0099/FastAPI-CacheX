@@ -356,7 +356,9 @@ BackendProxy.set(backend)
 
 取捨請見[Redis 停止運作時快速失敗](BACKENDS.md#failing-fast-when-redis-is-down)。
 
-警告會列出請求的 method、路徑與 `key_ref`（快取鍵的簡短 SHA-256 摘要），但不會列出快取鍵本身：快取鍵含有原始查詢字串、`vary` 標頭值以及任何 `build_cache_key` 元件，可能是 token 或個人資料。`key_ref` 只是讓快取鍵不被隨手看到，並非機密：它是一般 SHA-256 的 12 個十六進位字元，因此形狀可猜的鍵（`user:83117`）可以從它還原。完整的快取鍵會以 `DEBUG` 等級連同相同的 `key_ref` 記錄，因此排查問題時在 `fastapi_cachex.cache` 開啟 `DEBUG`，即可將警告對應到其快取鍵。
+警告會列出請求的 method、路徑與 `key_ref`（快取鍵的簡短摘要），但不會列出快取鍵本身：快取鍵含有原始查詢字串、`vary` 標頭值以及任何 `build_cache_key` 元件，可能是 token 或個人資料。完整的快取鍵會以 `DEBUG` 等級連同相同的 `key_ref` 記錄，因此排查問題時在 `fastapi_cachex.cache` 開啟 `DEBUG`，即可將警告對應到其快取鍵。
+
+`key_ref` 是以每個行程自行產生的隨機金鑰計算的 HMAC-SHA256，因此無法靠雜湊猜測值，從日誌還原形狀可猜的鍵（`user:83117`）。同一個快取鍵在一個行程內的 `key_ref` 都相同，但在另一個 worker 或重新啟動之後就不同（從已匯入本套件的行程 fork 出來的 worker 則會共用），也無法由快取鍵自行算出。請以同一個行程的 `DEBUG` 記錄對應警告。0.7.4 以前它是一般的 SHA-256，在任何地方都相同（#638）。`CacheManager`、`CacheLock` 與 Memcached 後端的訊息使用相同的 `key_ref`。
 
 傳入 `fail_open=False` 則會讓後端錯誤直接往外拋出，使該請求失敗：
 
@@ -518,9 +520,35 @@ async def greeting(request: Request):
 http:v3|https|GET|example.com|/me||authorization=sha256:3f0a…（64 個十六進位字元）
 ```
 
-同一個權杖永遠得到同一個摘要，因此會命中自己的項目；兩個不同的權杖則得到兩筆項目。摘要能讓隨手查看鍵的人看不到權杖，但它並非機密：它只是一般的 SHA-256，能讀取鍵的人可以拿猜測值逐一比對，還原較短的 API 金鑰 或強度不足的 Basic 密碼，而且同一個權杖在每個應用程式中都得到相同的摘要。請把讀取鍵的權限（監控路由、伺服器的鍵空間、`DEBUG` 記錄）視同讀取憑證雜湊值的權限。缺少或空白的憑證標頭不會雜湊，而是與其他空標頭一樣維持 `authorization=`，讓所有匿名呼叫者共用一筆項目，鍵也仍看得出這是匿名的那一筆。名稱含有 `key`、`token`、`secret`、`auth`、`session` 或 `password`（不分大小寫）的其他標頭，例如 `X-API-Key` 或 `X-Auth-Token`，也會以相同方式雜湊：`cache_authorized` 路由正是靠列出攜帶 API 金鑰的標頭，以它作為鍵（見[帶有憑證的請求](#requests-with-credentials)）。0.6.3 之前這些標頭維持可讀，因此 API 金鑰本身會出現在鍵中（#575）。其他標頭都維持可讀；若你的標頭以其他名稱帶有機密，請透過 `key_builder`（自行雜湊）而不是 `vary` 以它作為鍵。
+同一個權杖永遠得到同一個摘要，因此會命中自己的項目；兩個不同的權杖則得到兩筆項目。摘要能讓隨手查看鍵的人看不到權杖，但它並非機密：它只是一般的 SHA-256，能讀取鍵的人可以拿猜測值逐一比對，還原較短的 API 金鑰 或強度不足的 Basic 密碼，而且同一個權杖在每個應用程式中都得到相同的摘要。請把讀取鍵的權限（監控路由、伺服器的鍵空間、`DEBUG` 記錄）視同讀取憑證雜湊值的權限，或[以密鑰計算摘要](#vary-secret)。缺少或空白的憑證標頭不會雜湊，而是與其他空標頭一樣維持 `authorization=`，讓所有匿名呼叫者共用一筆項目，鍵也仍看得出這是匿名的那一筆。名稱含有 `key`、`token`、`secret`、`auth`、`session` 或 `password`（不分大小寫）的其他標頭，例如 `X-API-Key` 或 `X-Auth-Token`，也會以相同方式雜湊：`cache_authorized` 路由正是靠列出攜帶 API 金鑰的標頭，以它作為鍵（見[帶有憑證的請求](#requests-with-credentials)）。0.6.3 之前這些標頭維持可讀，因此 API 金鑰本身會出現在鍵中（#575）。其他標頭都維持可讀；若你的標頭以其他名稱帶有機密，請透過 `key_builder`（自行雜湊）而不是 `vary` 以它作為鍵。
 
 單獨使用 `vary=["Authorization"]` 不會解除針對已授權請求的規則（見[帶有憑證的請求](#requests-with-credentials)）：除非路由設定 `public=True` 或同時傳入 `cache_authorized=True`，帶有 `Authorization` 標頭的請求仍會繞過後端。兩者都沒有設定時，只會儲存匿名的 `authorization=` 那一筆。設定 `cache_authorized=True` 時，正是 `vary=["Authorization"]` 辨識呼叫者，因此每個權杖會有自己的項目。
+
+#### 以密鑰計算摘要 {#vary-secret}
+
+設定密鑰之後，這些摘要會改為以它計算的 HMAC-SHA256。能讀取鍵但沒有密鑰的人，就無法再拿猜測值逐一比對，也無法認出同一個權杖在另一個使用不同密鑰的應用程式中的摘要：
+
+```bash
+openssl rand -hex 32  # 只產生一次；與應用程式的其他密鑰放在一起
+```
+
+```python
+from fastapi_cachex import set_vary_secret
+
+set_vary_secret(settings.vary_secret)  # 在啟動時設定，例如在 lifespan 中
+```
+
+或者不改程式碼，以 `FASTAPI_CACHEX_VARY_SECRET=<密鑰>` 啟動每個行程（只在匯入 `fastapi_cachex` 時讀取一次）。鍵中會標明是哪一種摘要：
+
+```
+http:v3|https|GET|example.com|/me||authorization=hmac-sha256:9c41…（64 個十六進位字元）
+```
+
+- 預設不啟用：沒有設定密鑰時，鍵就是上述的 `sha256:` 形式。只有 `vary` 的憑證標頭會改變，其他鍵都維持原樣。
+- **每個行程都必須使用相同的密鑰**，重新啟動之後也一樣：每個 worker，以及每個以 `vary` 呼叫 `invalidate()` 或 `invalidate_path()` 的腳本或工作。密鑰不同或沒有設定的行程會組出不同的鍵：它讀不到其他行程的項目，它的 `invalidate()` 也刪不到那些項目。因此請不要在啟動時才產生密鑰。
+- **設定、更換或移除密鑰，會讓這些項目未命中一次。** 舊的項目不會再被讀取，但會連同一般的摘要留在後端，直到過期；`clear_pattern("http:v3|*")` 可以立刻移除它們，但也會移除其他所有 HTTP 項目。滾動部署期間，若部分 worker 已使用新密鑰而部分尚未使用，`invalidate()` 只會刪到與自己同一種的項目；`clear_path()`（Memcached 除外）與 [tag](#by-tag) 則兩種都涵蓋。
+- 密鑰必須是至少 32 位元組的字串。較短的密鑰會拋出 `ValueError`；若來自環境變數（包括空字串），則會讓匯入失敗，而不是改用一般的摘要繼續執行。呼叫者知道自己的權杖，因此密鑰太短時，同時看得到其摘要的人就可能猜出密鑰。前後的空白會被去除。
+- 它無法防範也能讀取密鑰的人，例如能從應用程式的環境變數讀到它：對他們而言，這又只是一般的雜湊。摘要也仍然看得出哪些項目屬於同一個權杖。
 
 #### `vary=["Cookie"]` 會發出警告 {#varycookie-warns}
 

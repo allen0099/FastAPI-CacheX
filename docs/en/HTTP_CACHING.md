@@ -750,13 +750,21 @@ See [Failing fast when Redis is down](BACKENDS.md#failing-fast-when-redis-is-dow
 for the trade-offs.
 
 The warning names the request's method and path and a `key_ref`, a short
-SHA-256 digest of the cache key, but not the key itself: the key holds the
+digest of the cache key, but not the key itself: the key holds the
 raw query string, `vary` header values and any `build_cache_key` components,
-which may be tokens or personal data. The `key_ref` keeps the key out of
-casual view, not secret: it is 12 hex digits of a plain SHA-256, so a key
-with a guessable shape (`user:83117`) can be recovered from it. The full key is logged at `DEBUG` with
+which may be tokens or personal data. The full key is logged at `DEBUG` with
 the same `key_ref`, so enabling `DEBUG` on `fastapi_cachex.cache` while
 troubleshooting ties a warning to its key.
+
+The `key_ref` is an HMAC-SHA256 under a random key that each process makes for
+itself, so a key with a guessable shape (`user:83117`) cannot be recovered from
+the log by hashing guesses. The same key therefore has one `key_ref` within a
+process, but another in a second worker or after a restart (workers forked from
+a process that had already imported the package share it), and you cannot
+compute it from a key by hand. Match a warning with the `DEBUG` line of the
+same process. In 0.7.4 and earlier it was a plain SHA-256, the same everywhere (#638).
+The messages of `CacheManager`, `CacheLock` and the Memcached backend use the
+same `key_ref`.
 
 Pass `fail_open=False` to let the backend error propagate and fail the request
 instead:
@@ -1065,7 +1073,8 @@ keys, but it is not a secret: it is a plain SHA-256, so whoever can read the
 keys can test guesses against it and recover a short API key or a weak Basic
 password, and the same token gives the same digest in every app. Treat access
 to the keys (the monitoring routes, the server's key space, `DEBUG` logs) as
-access to the credentials' hashes. A missing or empty credential header is not hashed:
+access to the credentials' hashes, or [key the digest with a
+secret](#vary-secret). A missing or empty credential header is not hashed:
 it stays `authorization=`, like any other empty header, so every anonymous
 caller shares one entry and the key still shows that it is the anonymous one.
 Any other header whose name contains `key`, `token`, `secret`, `auth`,
@@ -1084,6 +1093,52 @@ an `Authorization` header still bypasses the backend unless the route is
 anonymous `authorization=` entry is ever stored. With `cache_authorized=True`,
 `vary=["Authorization"]` is what identifies the caller, so each token gets its
 own entry.
+
+#### Keying the digests with a secret {#vary-secret}
+
+Set a secret and those digests become an HMAC-SHA256 under it, so someone who
+can read the keys but not the secret can no longer test guesses against them,
+nor recognise a token they see in another app that has another secret:
+
+```bash
+openssl rand -hex 32  # once; keep it with the app's other secrets
+```
+
+```python
+from fastapi_cachex import set_vary_secret
+
+set_vary_secret(settings.vary_secret)  # at startup, for example in the lifespan
+```
+
+or, without touching the code, start every process with
+`FASTAPI_CACHEX_VARY_SECRET=<the secret>` (read once, when `fastapi_cachex` is
+imported). The key then says which kind it holds:
+
+```
+http:v3|https|GET|example.com|/me||authorization=hmac-sha256:9c41…(64 hex digits)
+```
+
+- It is off by default: without a secret the keys are the `sha256:` ones above.
+  Only the credential headers of `vary` change; every other key stays as it is.
+- **Every process needs the same secret**, also after a restart: each worker,
+  and each script or job that calls `invalidate()` or `invalidate_path()` with
+  `vary`. One with another secret, or with none, builds other keys: it misses
+  the entries of the rest, and its `invalidate()` deletes nothing of theirs. So do not
+  generate the secret at startup.
+- **Setting, changing or removing it makes those entries miss once.** The old
+  ones are not read any more and stay in the backend, plain digests included,
+  until they expire; `clear_pattern("http:v3|*")` removes them at once, along
+  with every other HTTP entry. While a rolling deploy runs workers with and
+  without the new secret, `invalidate()` reaches only the entries of its own
+  kind; `clear_path()` (not on Memcached) and [tags](#by-tag) reach both.
+- The secret must be a string of at least 32 bytes. A shorter one raises
+  `ValueError`, and in the environment variable (an empty one included) it stops
+  the import, rather than running with the plain digests. A caller knows their
+  own token, so with a short secret whoever also sees its digest could find the
+  secret by guessing. Whitespace around it is dropped.
+- It does not protect against someone who can read the secret too, for example
+  from the app's environment: for them it is a plain hash again. The digest also
+  still shows which entries belong to the same token.
 
 #### `vary=["Cookie"]` warns
 

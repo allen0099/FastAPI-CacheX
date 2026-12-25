@@ -5,6 +5,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version
 
 from ._vary import VaryNormaliser as VaryNormaliser
+from ._vary import set_vary_secret as set_vary_secret
 from .cache import build_cache_key as build_cache_key
 from .cache import cache as cache
 from .cache import default_key_builder as default_key_builder
@@ -101,4 +102,5 @@ __all__ = [
     "is_enabled",
     "set_enabled",
     "set_event_handler",
+    "set_vary_secret",
 ]

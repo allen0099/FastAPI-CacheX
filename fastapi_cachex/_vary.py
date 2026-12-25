@@ -1,7 +1,9 @@
 """The `vary=` request headers that `@cache` adds to a key."""
 
 import hashlib
+import hmac
 import inspect
+import os
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -92,12 +94,71 @@ _HASHED_VARY_HEADERS = frozenset(
     }
 )
 _HASHED_VARY_MARKER = "sha256:"
+# The digest under ``set_vary_secret()``. Another marker, so a reader of keys
+# can tell the two kinds apart and they never collide.
+_KEYED_VARY_MARKER = "hmac-sha256:"
 # Words that mark a header as carrying a secret, such as `X-API-Key` or
 # `X-Auth-Token`: `vary` hashes its value too, so following the advice to list
 # the header that identifies the caller never puts an API key into the key
 # (#574, #575). Only the name decides, so building and invalidating a key
 # agree.
 _SECRET_HEADER_WORDS = ("key", "token", "secret", "auth", "session", "password")
+
+_VARY_SECRET_ENV = "FASTAPI_CACHEX_VARY_SECRET"  # noqa: S105 - its name
+# As long as the SHA-256 output, the least RFC 2104 §3 advises. A caller knows
+# their own token, so whoever can also read its digest can test guesses of the
+# secret offline.
+_MIN_VARY_SECRET_BYTES = 32
+_vary_secret: bytes | None = None
+
+
+def set_vary_secret(secret: str | None) -> None:
+    """Key the digests that ``vary`` puts into keys for credential headers (#638).
+
+    By default ``@cache(vary=["Authorization"])`` keys on the plain SHA-256 of
+    the header, so whoever can read the keys can test guesses against it and
+    recover a short API key or a weak password. With a secret set it is an
+    HMAC-SHA256 under that secret, written ``hmac-sha256:<hex>`` instead of
+    ``sha256:<hex>``, and a guess needs the secret too. ``None``, the
+    default, goes back to the plain digest.
+
+    Every process that serves the app or calls ``invalidate()`` or
+    ``invalidate_path()`` with ``vary`` must have the same secret, also after a
+    restart, so generate it once (``openssl rand -hex 32``) and keep it with
+    the app's other secrets. Setting or changing it makes the entries keyed on
+    a credential header miss once. It is read whenever a key is built, so it
+    can be set in the lifespan; the environment variable
+    ``FASTAPI_CACHEX_VARY_SECRET``, read once at import, sets it without code.
+    Whitespace around it, such as the final newline of a file, is dropped.
+
+    Raises:
+        TypeError: If ``secret`` is neither a ``str`` nor ``None``.
+        ValueError: If it is shorter than 32 bytes. Importing the package
+            raises it too, for such a value (an empty one included) in the
+            environment variable.
+    """
+    encoded = None
+    if secret is not None:
+        if not isinstance(secret, str):
+            name = type(secret).__name__  # type: ignore[unreachable]
+            msg = f"the vary secret must be a str or None, got {name}"
+            raise TypeError(msg)
+        encoded = secret.strip().encode("utf-8", "surrogatepass")
+        if len(encoded) < _MIN_VARY_SECRET_BYTES:
+            # Names both ways to set it, and never the value.
+            msg = (
+                f"the vary secret (set_vary_secret() or {_VARY_SECRET_ENV}) must "
+                f"be at least {_MIN_VARY_SECRET_BYTES} bytes long; generate one "
+                "with `openssl rand -hex 32`"
+            )
+            raise ValueError(msg)
+    global _vary_secret  # noqa: PLW0603 - one process-wide setting
+    _vary_secret = encoded
+
+
+# A bad value stops the import: going on without the secret would quietly
+# write the digests it was meant to protect.
+set_vary_secret(os.environ.get(_VARY_SECRET_ENV))
 
 
 def _is_secret_header(lowered: str) -> bool:
@@ -119,14 +180,17 @@ def _vary_components(
     (``Authorization``, ``Proxy-Authorization``, ``Cookie``, and any header
     whose name contains ``key``, ``token``, ``secret``, ``auth``, ``session``
     or ``password``, such as ``X-API-Key``) a non-empty value, normalised or
-    not, is replaced by ``sha256:`` and its full hex SHA-256; an empty or missing one stays
-    ``name=``, so anonymous requests share one entry.
+    not, is replaced by ``sha256:`` and its full hex SHA-256, or with
+    ``set_vary_secret()`` by ``hmac-sha256:`` and its hex HMAC-SHA256; an
+    empty or missing one stays ``name=``, so anonymous requests share one entry.
 
     Raises:
         CacheXError: If a normaliser returns something other than a ``str``
             or an ``int`` (a coroutine included).
     """
     components = []
+    # Read once, so another thread changing it cannot mix both kinds in a key.
+    secret = _vary_secret
     for name, normaliser in vary.items():
         lowered = name.lower()
         value = ",".join(line.strip() for line in request.headers.getlist(name))
@@ -150,7 +214,11 @@ def _vary_components(
                 else str(int(normalised))
             )
         if value and _is_secret_header(lowered):
-            digest = hashlib.sha256(value.encode("utf-8", "surrogatepass"))
-            value = _HASHED_VARY_MARKER + digest.hexdigest()
+            encoded = value.encode("utf-8", "surrogatepass")
+            value = (
+                _HASHED_VARY_MARKER + hashlib.sha256(encoded).hexdigest()
+                if secret is None
+                else _KEYED_VARY_MARKER + hmac.digest(secret, encoded, "sha256").hex()
+            )
         components.append(f"{lowered}={value}")
     return components
