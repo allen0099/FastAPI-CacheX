@@ -455,7 +455,7 @@ await cache.get("users", type_=list[User])
   is that mask. Exclude the field (`user.model_dump(mode="json",
   exclude={"password"})`) or cache a `dict` you build yourself. A secret inside
   an `Iterable` field is refused too (from 0.7.5, #677), if the type you store
-  declares that field, at any depth. Not searched is an iterator held directly
+  declares that field, at any depth, and pydantic can build a schema for it. Not searched is an iterator held directly
   by a tuple or a set, one that is neither pydantic's own, a generator, nor a
   built-in or `itertools` one, and one that a serializer or computed field
   creates.

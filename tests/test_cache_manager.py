@@ -3,8 +3,10 @@
 import asyncio
 import dataclasses
 import functools
+import itertools
 import logging
 import time
+from collections import deque
 from collections.abc import AsyncGenerator
 from collections.abc import Callable
 from collections.abc import Iterable
@@ -1876,6 +1878,16 @@ class _FirstAndSecret(BaseModel):
         return next(iter(values))
 
 
+@dataclasses.dataclass(frozen=True)
+class _Credential:
+    token: object
+    scopes: Iterable[object] = ()
+
+
+class _Queue(BaseModel):
+    values: deque[Iterable[SecretStr]]
+
+
 class _Falsy(BaseModel):
     values: Iterable[Secret[int]]
 
@@ -1916,6 +1928,7 @@ class _Pages(Iterator[int]):
 
 class _Report(BaseModel):
     pages: Any
+    numbers: Iterable[int] = ()
 
     @field_serializer("pages")
     def _type(self, pages: _Pages) -> str:
@@ -1967,6 +1980,18 @@ class _NumbersAndSecret(BaseModel):
         pytest.param(
             lambda: _FirstAndSecret(values=[1], token=_Shown("hunter2")),
             id="beside-one-a-serializer-reads",
+        ),
+        pytest.param(lambda: {_Credential(SecretStr("hunter2"))}, id="set"),
+        pytest.param(
+            lambda: {"a": frozenset({_Credential(SecretStr("hunter2"))})},
+            id="frozenset",
+        ),
+        pytest.param(
+            lambda: {_Credential("", (SecretStr(n) for n in ("hunter2",)))},
+            id="iterator-in-a-set-member",
+        ),
+        pytest.param(
+            lambda: _Queue(values=deque([[SecretStr("hunter2")]])), id="deque"
         ),
         pytest.param(lambda: _Falsy(values=[Secret[int](0)]), id="falsy"),
         pytest.param(
@@ -2021,7 +2046,11 @@ async def test_an_iterator_of_a_class_of_its_own_is_left_in_place(
     report = _Report(pages=pages)
     await cache_manager.set("k", report)
 
-    assert await cache_manager.get("k") == {"pages": "_Pages", "total": 7}
+    assert await cache_manager.get("k") == {
+        "pages": "_Pages",
+        "numbers": [],
+        "total": 7,
+    }
     assert report.pages is pages
 
 
@@ -2041,6 +2070,7 @@ async def test_one_model_can_be_stored_again_and_again(
     assert next(iter(model.values)) == 1
     await cache_manager.set("k", model)  # only what is left
     assert await cache_manager.get("k") == {"values": [2]}
+    assert list(model.values) == [2]
 
 
 class _Child(BaseModel):
@@ -2094,6 +2124,32 @@ async def test_what_a_model_remembers_is_computed_from_its_items(
 
     assert await cache_manager.get("k") == {"nested": {"values": [1, 2], "total": 3}}
     assert model.total == 3
+
+
+async def test_an_endless_iterator_is_read_no_further_than_the_encoder_does(
+    cache_manager: CacheManager,
+) -> None:
+    class First(BaseModel):
+        values: Iterable[int]
+
+        @field_serializer("values", when_used="json")
+        def _first(self, values: Iterable[int]) -> list[int]:
+            return list(itertools.islice(values, 2))
+
+    model = First(values=itertools.count())
+    await cache_manager.set("k", model)
+
+    assert await cache_manager.get("k") == {"values": [0, 1]}
+    assert list(itertools.islice(model.values, 3)) == [0, 1, 2]
+
+
+async def test_a_stored_dataclass_keeps_its_hash(cache_manager: CacheManager) -> None:
+    credential = _Credential("a", (n for n in (1, 2)))
+    known = {credential}
+    await cache_manager.set("k", credential)
+
+    assert await cache_manager.get("k") == {"token": "a", "scopes": [1, 2]}
+    assert credential in known
 
 
 async def test_a_failed_store_keeps_the_items(cache_manager: CacheManager) -> None:

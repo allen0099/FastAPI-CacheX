@@ -299,10 +299,16 @@ class _Kept(Iterator[Any]):
         self.start = self.at = 0
         self.lent: _Lent | None = None
 
+    def __hash__(self) -> int:
+        """That of the iterator, as a frozen dataclass holding it is hashed by it."""
+        return hash(self.source)
+
     def __next__(self) -> Any:
         if self.lent is not None and self.at == self.start:
             self.lent.moved.append(self)
         if self.at == len(self.given):
+            if self.lent is not None and self.lent.ended:
+                raise StopIteration
             self.given.append(self._from_source())
             if self.lent is not None:
                 self.lent.swap((self.at, self.given[-1]), of=self.given)
@@ -340,6 +346,9 @@ class _Lent:
         self.kept: list[tuple[_Kept, Any, Any]] = []
         self.moved: list[_Kept] = []
         self.seen: dict[int, Any] = {}
+        # Set to give only what was given before: what the encoder left unread
+        # is not stored, so it is not searched either (it may have no end).
+        self.ended = False
 
     def lend(self, value: Any) -> bool:
         """Whether the value's type declares an ``Iterable``; if not, it is left alone."""
@@ -403,13 +412,15 @@ def _slots(item: Any) -> tuple[Any, list[tuple[Any, Any]]]:
     None for a tuple or a set, which cannot have one replaced.
     """
     if isinstance(item, BaseModel):
-        item = vars(item)
-    if isinstance(item, dict):
-        return item, [*item.items()]
-    if isinstance(item, list):
-        return item, [*enumerate(item)]
-    if isinstance(item, (tuple, set, frozenset, deque)):
-        return None, [*enumerate(item)]
+        extra = getattr(item, "__pydantic_extra__", None)
+        return vars(item), [*vars(item).items(), ("__pydantic_extra__", extra)]
+    if isinstance(item, (dict, list, tuple, set, frozenset, deque)):
+        values = item.values() if isinstance(item, dict) else item
+        if _LEAVES.issuperset(map(type, values)):
+            return None, []
+        fixed = isinstance(item, (tuple, set, frozenset))
+        slots = item.items() if isinstance(item, dict) else enumerate(item)
+        return None if fixed else item, [*slots]
     if dataclasses.is_dataclass(item) and not isinstance(item, type):
         fields = dataclasses.fields(item)
         return item, [(each.name, getattr(item, each.name, None)) for each in fields]
@@ -417,7 +428,7 @@ def _slots(item: Any) -> tuple[Any, list[tuple[Any, Any]]]:
 
 
 def _put(target: Any, name: Any, value: Any) -> None:
-    if isinstance(target, (dict, list)):
+    if isinstance(target, (dict, list, deque)):
         target[name] = value
     elif target is not None:  # a dataclass, perhaps a frozen one
         object.__setattr__(target, name, value)
@@ -506,13 +517,17 @@ def _jsonable(lent: _Lent, value: Any) -> Any:
         raise TypeError(msg)
     try:
         if lent.lend(value):
-            dumped = _python_dump(value)
+            # A set of dumped models is not possible: a dict has no hash.
+            in_set = isinstance(value, (set, frozenset))
+            dumped = _python_dump([*value] if in_set else value)
             lent.rewind()
             # Before the search: pydantic writes an iterator that cannot be
             # lent only once, and it should be stored rather than searched.
             encoded = to_jsonable_python(value)
             lent.rewind()
+            lent.ended = True
             secret = _find_unkeyable(dumped, iterators=None) is not None
+            lent.ended = False
             lent.rewind()
         else:
             secret = _holds_a_secret(value)
