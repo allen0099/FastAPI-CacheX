@@ -25,6 +25,7 @@ from uuid import UUID
 import pytest
 import pytest_asyncio
 from pydantic import BaseModel
+from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import Secret
 from pydantic import SecretBytes
@@ -1884,6 +1885,29 @@ class _Credential:
     scopes: Iterable[object] = ()
 
 
+class _Tag(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+
+
+class _Tagged(BaseModel):
+    """pydantic cannot dump it in python mode: a dict has no hash."""
+
+    tags: set[_Tag]
+    token: SecretStr | None = None
+    pin: SecretStr = SecretStr("not written out")
+    values: Iterable[object] = ()
+
+    @field_serializer("pin")
+    def _hide(self, pin: SecretStr) -> int:
+        return len(pin.get_secret_value())
+
+
+class _TaggedRows(BaseModel):
+    rows: Iterable[_Tagged]
+
+
 class _Queue(BaseModel):
     values: deque[Iterable[SecretStr]]
 
@@ -1992,6 +2016,20 @@ class _NumbersAndSecret(BaseModel):
         ),
         pytest.param(
             lambda: _Queue(values=deque([[SecretStr("hunter2")]])), id="deque"
+        ),
+        pytest.param(
+            lambda: _Tagged(tags={_Tag(name="a")}, token=SecretStr("hunter2")),
+            id="beside-a-set-of-models",
+        ),
+        pytest.param(
+            lambda: [_Tagged(tags={_Tag(name="a")}, values=[SecretStr("hunter2")])],
+            id="iterable-beside-a-set-of-models",
+        ),
+        pytest.param(
+            lambda: _TaggedRows(
+                rows=[_Tagged(tags={_Tag(name="a")}, values=[SecretStr("hunter2")])]
+            ),
+            id="iterable-of-models-with-a-set-of-models",
         ),
         pytest.param(lambda: _Falsy(values=[Secret[int](0)]), id="falsy"),
         pytest.param(
@@ -2126,6 +2164,33 @@ async def test_what_a_model_remembers_is_computed_from_its_items(
     assert model.total == 3
 
 
+async def test_a_set_of_models_is_no_obstacle(cache_manager: CacheManager) -> None:
+    row = {"tags": [{"name": "a"}], "token": None, "pin": 15, "values": [1]}
+    tagged = [_Tagged(tags={_Tag(name="a")}, values=[1]) for _ in range(3)]
+    await cache_manager.set(
+        "k", {"one": tagged[0], "all": _TaggedRows(rows=tagged[1:])}
+    )
+
+    assert await cache_manager.get("k") == {"one": row, "all": {"rows": [row, row]}}
+
+
+async def test_what_a_failing_serializer_read_is_put_back(
+    cache_manager: CacheManager,
+) -> None:
+    class Fails(BaseModel):
+        values: Iterable[int]
+
+        @field_serializer("values")
+        def _fail(self, values: Iterable[int]) -> int:
+            next(iter(values))
+            raise ValueError
+
+    model = Fails(values=[1, 2])
+    with pytest.raises(TypeError):
+        await cache_manager.set("k", model)
+    assert list(model.values) == [1, 2]
+
+
 async def test_an_endless_iterator_is_read_no_further_than_the_encoder_does(
     cache_manager: CacheManager,
 ) -> None:
@@ -2146,10 +2211,12 @@ async def test_an_endless_iterator_is_read_no_further_than_the_encoder_does(
 async def test_a_stored_dataclass_keeps_its_hash(cache_manager: CacheManager) -> None:
     credential = _Credential("a", (n for n in (1, 2)))
     known = {credential}
+    twin = dataclasses.replace(credential)
     await cache_manager.set("k", credential)
 
     assert await cache_manager.get("k") == {"token": "a", "scopes": [1, 2]}
     assert credential in known
+    assert credential == twin
 
 
 async def test_a_failed_store_keeps_the_items(cache_manager: CacheManager) -> None:

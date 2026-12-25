@@ -453,12 +453,12 @@ await cache.get("users", type_=list[User])
   depth, is refused with `TypeError`. pydantic would write the field as
   `"**********"`, and a typed read would then hand back a model whose secret
   is that mask. Exclude the field (`user.model_dump(mode="json",
-  exclude={"password"})`) or cache a `dict` you build yourself. A secret inside
-  an `Iterable` field is refused too (from 0.7.5, #677), if the type you store
-  declares that field, at any depth, and pydantic can build a schema for it. Not searched is an iterator held directly
-  by a tuple or a set, one that is neither pydantic's own, a generator, nor a
-  built-in or `itertools` one, and one that a serializer or computed field
-  creates.
+  exclude={"password"})`) or cache a `dict` you build yourself. A secret
+  inside an `Iterable` field is refused too (from 0.7.5, #677), if the type
+  you store declares that field, at any depth, and pydantic can build a schema
+  for it. Not searched is an iterator held directly by a tuple or a set, one
+  that is neither pydantic's own, a generator, nor a built-in or `itertools`
+  one, and one that a serializer or computed field creates.
 - pydantic's `ValidationError` quotes the value it rejected, so the one raised
   for a `factory` result can put that value into your logs.
 - Validation runs on every read. For large values read often, measure before

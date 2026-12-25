@@ -198,8 +198,9 @@ def _python_dump(value: Any) -> Any:
     Dumped in python mode, where the secrets survive (the JSON form has
     already masked them); an excluded field is not in the dump, and is not
     stored either. A dataclass pydantic cannot build a schema for is read
-    field by field instead. None for a value pydantic cannot dump: the
-    encoder raises for it right after.
+    field by field instead, and so is one that cannot be dumped in python mode
+    though the encoder can write it: a set of models would become a set of
+    dicts, which have no hash. A list or deque of such is returned as it is.
     """
     try:
         adapter = _adapter(type(value))
@@ -213,7 +214,15 @@ def _python_dump(value: Any) -> Any:
     try:
         return adapter.dump_python(value, warnings=False)
     except (PydanticSerializationError, ValueError, TypeError):
-        return None
+        if isinstance(value, (list, deque)):
+            return value
+    dumped = []
+    for name, field in _written_fields(value).items():
+        try:
+            dumped.append(adapter.dump_python(value, include={name}, warnings=False))
+        except (PydanticSerializationError, ValueError, TypeError):
+            dumped.append(field)
+    return dumped
 
 
 def _plain_dict(item: Any) -> bool:
@@ -299,8 +308,11 @@ class _Kept(Iterator[Any]):
         self.start = self.at = 0
         self.lent: _Lent | None = None
 
+    # As the iterator itself: a model or frozen dataclass is compared by it.
+    def __eq__(self, other: object) -> bool:
+        return self.source is (other.source if isinstance(other, _Kept) else other)
+
     def __hash__(self) -> int:
-        """That of the iterator, as a frozen dataclass holding it is hashed by it."""
         return hash(self.source)
 
     def __next__(self) -> Any:
@@ -395,6 +407,18 @@ class _Lent:
             kept = self.moved.pop()
             kept.at = kept.start
 
+    def holds_a_secret(self, dumped: Any) -> bool:
+        """``_holds_a_secret`` for a dump, with what its iterators gave."""
+        self.ended = True
+        try:
+            return _find_unkeyable(dumped, iterators=None) is not None
+        except (PydanticSerializationError, ValueError, TypeError):
+            # An item that cannot be dumped (see `_python_dump`): each by itself.
+            return _holds_a_secret([dumped, *(each.given for each, *_ in self.kept)])
+        finally:
+            self.ended = False
+            self.rewind()
+
     def __enter__(self) -> Self:
         return self
 
@@ -470,7 +494,7 @@ def _iterator_in(item: Any) -> bool:
     return (
         isinstance(item, BaseModel)
         or (dataclasses.is_dataclass(item) and not isinstance(item, type))
-    ) and any(isinstance(field, Iterator) for field in _written_fields(item))
+    ) and any(isinstance(field, Iterator) for field in _written_fields(item).values())
 
 
 @functools.lru_cache(maxsize=256)
@@ -492,14 +516,14 @@ def _written_names(kind: Any) -> tuple[str, ...]:
     return tuple(name for name in names if name not in excluded)
 
 
-def _written_fields(value: Any) -> list[Any]:
-    """The values of a model's or dataclass's ``_written_names`` and extras."""
+def _written_fields(value: Any) -> dict[str, Any]:
+    """A model's or dataclass's ``_written_names`` and extras, with their values."""
     names = _written_names(value.__class__)
     if isinstance(value, BaseModel):
         own = vars(value)
         extra = getattr(value, "__pydantic_extra__", None) or {}
-        return [own[name] for name in names if name in own] + [*extra.values()]
-    return [getattr(value, name, None) for name in names]
+        return {name: own[name] for name in names if name in own} | extra
+    return {name: getattr(value, name, None) for name in names}
 
 
 def _jsonable(lent: _Lent, value: Any) -> Any:
@@ -525,10 +549,7 @@ def _jsonable(lent: _Lent, value: Any) -> Any:
             # lent only once, and it should be stored rather than searched.
             encoded = to_jsonable_python(value)
             lent.rewind()
-            lent.ended = True
-            secret = _find_unkeyable(dumped, iterators=None) is not None
-            lent.ended = False
-            lent.rewind()
+            secret = lent.holds_a_secret(dumped)
         else:
             secret = _holds_a_secret(value)
             encoded = None if secret else to_jsonable_python(value)
