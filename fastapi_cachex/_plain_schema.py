@@ -104,12 +104,15 @@ def _node_may_hold_a_secret(schema: dict[str, Any]) -> bool:
     """Whether a core schema node, apart from its children, can hold a secret.
 
     True for a serializer of its own (it may write anything, a secret's mask
-    included) and extra fields kept with ``extra="allow"``.
+    included), extra fields kept with ``extra="allow"``, and
+    ``polymorphic_serialization``, which writes a subclass's own fields too.
     """
+    config = schema.get("config", {})
     return (
         schema.get("serialization") is not None
         or schema.get("extra_behavior") == "allow"
-        or schema.get("config", {}).get("extra_fields_behavior") == "allow"
+        or config.get("extra_fields_behavior") == "allow"
+        or config.get("polymorphic_serialization") is True
     )
 
 
