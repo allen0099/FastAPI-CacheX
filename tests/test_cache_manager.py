@@ -1891,10 +1891,16 @@ class _Tag(BaseModel):
     name: str
 
 
+class _SecretTag(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: SecretStr
+
+
 class _Tagged(BaseModel):
     """pydantic cannot dump it in python mode: a dict has no hash."""
 
-    tags: set[_Tag]
+    tags: set[_Tag] | set[_SecretTag]
     token: SecretStr | None = None
     pin: SecretStr = SecretStr("not written out")
     values: Iterable[object] = ()
@@ -2020,6 +2026,10 @@ class _NumbersAndSecret(BaseModel):
         pytest.param(
             lambda: _Tagged(tags={_Tag(name="a")}, token=SecretStr("hunter2")),
             id="beside-a-set-of-models",
+        ),
+        pytest.param(
+            lambda: _Tagged(tags={_SecretTag(name=SecretStr("hunter2"))}),
+            id="in-a-set-of-models",
         ),
         pytest.param(
             lambda: [_Tagged(tags={_Tag(name="a")}, values=[SecretStr("hunter2")])],
