@@ -425,6 +425,7 @@ async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
         _RecursiveCookies,
         _OtherCookies | None,
         # Read by the parameter's own name, whatever the model in it can read.
+        Json[_OtherCookies],
         Json[_OtherCookies] | None,
         Json[_AllCookies] | None,
         Json[list[_BeforeCookies]] | None,
@@ -544,13 +545,17 @@ async def test_an_api_key_header_vary_does_not_hash_does_not_count() -> None:
     assert not await BackendProxy.get().get_all_keys()
 
 
-async def test_a_model_sent_as_json_is_read_by_the_name_of_the_parameter() -> None:
+@pytest.mark.parametrize("model", [Json[_OneCookie], Json[_OneCookie] | None])
+async def test_a_model_sent_as_json_is_read_by_the_name_of_the_parameter(
+    model: Any,
+) -> None:
     app = FastAPI()
 
-    @app.get("/me")
-    @cache(ttl=60, debug_header=True)
-    async def me(prefs: Annotated[Json[_OneCookie] | None, Cookie()] = None) -> str:
+    async def me(prefs: Any = None) -> str:
         return repr(prefs)
+
+    me.__annotations__["prefs"] = Annotated[model, Cookie()]
+    app.get("/me")(cache(ttl=60, debug_header=True)(me))
 
     client = TestClient(app)
     alice, bob = (
