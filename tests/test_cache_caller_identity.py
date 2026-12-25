@@ -29,8 +29,11 @@ from fastapi.security import APIKeyQuery
 from fastapi.testclient import TestClient
 from pydantic import AliasChoices
 from pydantic import BaseModel
+from pydantic import BeforeValidator
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import RootModel
+from pydantic import model_validator
 from starlette.middleware.sessions import SessionMiddleware
 
 from fastapi_cachex import BackendProxy
@@ -260,6 +263,45 @@ class _AllCookies(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+class _BeforeCookies(BaseModel):
+    sid: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_name(cls, data: Any) -> Any:
+        return {"sid": data.get("sid") or data.get("tok")}
+
+
+class _WrappedCookies(BaseModel):
+    sid: str | None = None
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _old_name(cls, data: Any, handler: Any) -> Any:
+        return handler({"sid": data.get("tok")})
+
+
+class _InitCookies(BaseModel):
+    sid: str | None = None
+
+    def __init__(self, **data: Any) -> None:
+        super().__init__(sid=data.get("tok"))
+
+
+class _RootCookies(RootModel[dict[str, str]]):
+    pass
+
+
+class _CheckedCookies(BaseModel):
+    """Sees only its own fields: `mode="after"` gets the finished model."""
+
+    other: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> "_CheckedCookies":
+        return self
+
+
 @pytest.mark.parametrize(
     "annotation",
     [
@@ -271,6 +313,18 @@ class _AllCookies(BaseModel):
             id="choices-of-a-parameter",
         ),
         pytest.param(Annotated[_AllCookies, Cookie()], id="extra-fields"),
+        pytest.param(Annotated[_BeforeCookies, Cookie()], id="before-validator"),
+        pytest.param(Annotated[_WrappedCookies, Cookie()], id="wrap-validator"),
+        pytest.param(Annotated[_InitCookies, Cookie()], id="custom-init"),
+        pytest.param(Annotated[_RootCookies, Cookie()], id="root-model"),
+        pytest.param(
+            Annotated[
+                _OtherCookies,
+                BeforeValidator(lambda data: {"other": data.get("tok")}),
+                Cookie(),
+            ],
+            id="validator-on-the-parameter",
+        ),
     ],
 )
 async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
@@ -293,6 +347,22 @@ async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
         assert "alice" not in str(body) or caller == "alice"
 
     client.cookies.clear()
+    assert _get(client, "/me")[1] == "MISS"
+    assert _get(client, "/me")[1] == "HIT"
+
+
+@pytest.mark.parametrize("model", [_OtherCookies, _CheckedCookies])
+async def test_a_cookie_a_plain_model_cannot_read_does_not_count(model: Any) -> None:
+    app = FastAPI()
+
+    async def me(cookies: Any) -> str:
+        return repr(cookies)
+
+    me.__annotations__["cookies"] = Annotated[model, Cookie()]
+    app.get("/me")(cache(ttl=60, debug_header=True)(me))
+
+    client = TestClient(app)
+    client.cookies.set("analytics", "1")
     assert _get(client, "/me")[1] == "MISS"
     assert _get(client, "/me")[1] == "HIT"
 

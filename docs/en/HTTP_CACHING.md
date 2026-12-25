@@ -583,7 +583,9 @@ A request carries credentials when it has any of:
 - an API key or cookie that the route's dependencies read to identify the
   caller: FastAPI's `APIKeyHeader` or `APIKeyCookie`, or a `Cookie()`
   parameter, anywhere in the dependency tree, when the request sends it (for
-  a `Cookie()` model with `extra="allow"`, any cookie). An
+  a `Cookie()` model that can read cookies it does not declare, any cookie:
+  one with `extra="allow"`, a `mode="before"` or `"wrap"` validator, or an
+  `__init__` of its own, or a `RootModel`). An
   API key in the query string (`APIKeyQuery`) is part of the key already, and
   a cookie the route does not read does not count. A cookie that is only a
   preference (`theme: Cookie()`) counts too; such a route keeps its cache hits

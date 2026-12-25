@@ -24,6 +24,9 @@ from fastapi.security import APIKeyHeader
 from pydantic import AliasChoices
 from pydantic import AliasPath
 from pydantic import BaseModel
+from pydantic import BeforeValidator
+from pydantic import PlainValidator
+from pydantic import WrapValidator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import _tags
@@ -237,7 +240,7 @@ async def _read_entry(
     return entry, True
 
 
-# In place of a cookie's name: a model with ``extra="allow"`` reads them all.
+# In place of a cookie's name: a model that may read them all.
 _ANY_COOKIE = "*"
 
 
@@ -249,6 +252,33 @@ def _models_of(annotation: object) -> list[type[BaseModel]]:
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return [annotation]
     return [model for kind in get_args(annotation) for model in _models_of(kind)]
+
+
+def _reads_only_its_fields(model: type[BaseModel]) -> bool:
+    """Whether a model cannot see a cookie that none of its fields names (#726).
+
+    FastAPI passes a ``Cookie()`` model every cookie sent. Extra fields, a
+    validator that runs before the fields, an ``__init__`` of its own and a
+    ``RootModel`` can all read them. Fails closed: anything but a plain model,
+    with or without ``mode="after"`` validators, may.
+    """
+
+    def inside(schema: Any) -> Any:
+        while isinstance(schema, dict) and schema["type"] in (
+            "definitions",
+            "function-after",
+        ):
+            schema = schema["schema"]
+        return schema if isinstance(schema, dict) else {"type": None}
+
+    outer = inside(getattr(model, "__pydantic_core_schema__", None))
+    return (
+        outer["type"] == "model"
+        and not outer.get("custom_init")
+        and not outer.get("root_model")
+        and inside(outer["schema"])["type"] == "model-fields"
+        and model.model_config.get("extra") != "allow"
+    )
 
 
 def _field_names(name: str, info: object) -> set[str]:
@@ -279,11 +309,16 @@ def _cookie_names(param: object) -> set[str]:
         names.add(alias)
     # `Annotated[Cookies, Cookie()]` reads each field as a cookie. The
     # parameter's own name stays: some FastAPI versions read a model by it.
-    for model in _models_of(getattr(info, "annotation", None)):
+    models = _models_of(getattr(info, "annotation", None))
+    for model in models:
         for name, declared in model.model_fields.items():
             names |= _field_names(name, declared)
-        if model.model_config.get("extra") == "allow":
-            names.add(_ANY_COOKIE)
+    # A validator on the parameter gets what a model gets: every cookie.
+    early = (BeforeValidator, PlainValidator, WrapValidator)
+    if not all(map(_reads_only_its_fields, models)) or (
+        models and any(isinstance(m, early) for m in getattr(info, "metadata", ()))
+    ):
+        names.add(_ANY_COOKIE)
     return names
 
 
@@ -304,17 +339,18 @@ def _header_names(param: object) -> list[str]:
         return [getattr(info, "alias", None) or default]
 
     info = getattr(param, "field_info", None)
-    models = _models_of(getattr(info, "annotation", None))
-    if models:
-        convert = getattr(info, "convert_underscores", True)
-        return [
-            alias.replace("_", "-")
-            if alias == name and getattr(field, "convert_underscores", convert)
-            else alias
-            for model in models
-            for name, field in model.model_fields.items()
-            for alias in aliases(field, name)
-        ]
+    annotation = getattr(info, "annotation", None)
+    # `Headers | None` too, which newer FastAPI reads as a model.
+    for kind in (annotation, *get_args(annotation)):
+        if isinstance(kind, type) and issubclass(kind, BaseModel):
+            convert = getattr(info, "convert_underscores", True)
+            return [
+                alias.replace("_", "-")
+                if alias == name and getattr(field, "convert_underscores", convert)
+                else alias
+                for name, field in kind.model_fields.items()
+                for alias in aliases(field, name)
+            ]
     return aliases(info, getattr(param, "alias", ""))
 
 
@@ -546,7 +582,7 @@ def _request_credentials(
         elif where == "cookie" and name in request.cookies:
             found.append((f"the {name} cookie", "cookie"))
         elif where == "cookie" and name == _ANY_COOKIE and request.cookies:
-            found.append(("a cookie (read by a model with extra fields)", "cookie"))
+            found.append(("a cookie (a model may read any)", "cookie"))
     return found
 
 
