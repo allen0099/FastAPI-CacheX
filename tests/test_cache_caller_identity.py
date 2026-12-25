@@ -291,6 +291,10 @@ class _InitCookies(BaseModel):
         super().__init__(sid=data.get("tok"))
 
 
+class _OneCookie(BaseModel):
+    tok: str | None = None
+
+
 class _RootCookies(RootModel[dict[str, str]]):
     pass
 
@@ -353,6 +357,9 @@ class _CheckedCookies(BaseModel):
         pytest.param(Annotated[_WrappedCookies, Cookie()], id="wrap-validator"),
         pytest.param(Annotated[_InitCookies, Cookie()], id="custom-init"),
         pytest.param(Annotated[_RootCookies, Cookie()], id="root-model"),
+        pytest.param(
+            Annotated[RootModel[_OneCookie], Cookie()], id="root-model-of-a-model"
+        ),
         pytest.param(
             Annotated[
                 _OtherCookies,
@@ -522,3 +529,9 @@ async def test_an_api_key_header_vary_does_not_hash_does_not_count() -> None:
     client = TestClient(app)
     assert _get(client, "/me", headers={"X-Client": "a"}) == ("a", "BYPASS")
     assert not await BackendProxy.get().get_all_keys()
+
+
+def test_a_parameter_that_cannot_be_judged_may_read_any_cookie() -> None:
+    from fastapi_cachex._route import _reads_only_its_fields
+
+    assert _reads_only_its_fields(object()) is False

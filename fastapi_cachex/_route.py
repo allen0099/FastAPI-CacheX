@@ -278,6 +278,7 @@ def _reads_only_its_fields(param: object) -> bool:
         elif kind == "model":
             if (
                 schema.get("custom_init")
+                or schema.get("root_model")
                 or schema.get("config", {}).get("extra_fields_behavior") == "allow"
             ):
                 return False
