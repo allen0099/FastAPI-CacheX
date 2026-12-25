@@ -1,6 +1,7 @@
 """Generic application-level cache manager for FastAPI-CacheX."""
 
 import asyncio
+import contextlib
 import contextvars
 import dataclasses
 import fnmatch
@@ -28,6 +29,7 @@ from typing import Any
 from typing import Concatenate
 from typing import NamedTuple
 from typing import ParamSpec
+from typing import Self
 from typing import TypeVar
 from typing import overload
 from uuid import UUID
@@ -243,7 +245,7 @@ def _holds_a_secret(value: Any) -> bool:
     return _find_unkeyable(value, iterators=False) is not None
 
 
-def _find_unkeyable(value: Any, *, iterators: bool) -> str | None:
+def _find_unkeyable(value: Any, *, iterators: bool | None) -> str | None:
     """What in a value would make a bad key: ``"secret"``, ``"iterator"`` or None.
 
     ``"secret"`` for a secret pydantic would write as its mask, and
@@ -251,12 +253,15 @@ def _find_unkeyable(value: Any, *, iterators: bool) -> str | None:
     At any depth, dict keys included; a model or dataclass is looked through
     in its dumped form, so a field it leaves out does not count and one its
     serializer writes out does. The dump of an ``Iterable`` field is a lazy
-    iterator: it is reported, not iterated (#673). Walked with a stack rather
+    iterator: it is reported, not iterated (#673), unless ``iterators`` is None,
+    which searches its items and so uses it up. Walked with a stack rather
     than by recursion, skipping plain values by their exact type: ``@cached``
     runs it on every call whose arguments ``_model_json`` cannot vouch for
     (#668). Each container is looked at once, so a cycle ends the walk.
     """
     stack = [value]
+    lazy = (Iterator,) if iterators is None else ()
+    containers = (list, tuple, set, frozenset, deque, *lazy)
     # Holds what it has seen, not just the ids: a dumped model is a new dict,
     # and once freed another could reuse its id and be skipped.
     seen: dict[int, Any] = {}
@@ -276,13 +281,200 @@ def _find_unkeyable(value: Any, *, iterators: bool) -> str | None:
         elif isinstance(item, dict):
             _push_inner(stack, item)
             _push_inner(stack, item.values())
-        elif isinstance(item, (list, tuple, set, frozenset, deque)):
-            _push_inner(stack, item)
+        elif isinstance(item, containers):
+            _push_inner(stack, _items(item) if isinstance(item, Iterator) else item)
         elif isinstance(item, BaseModel) or (
             dataclasses.is_dataclass(item) and not isinstance(item, type)
         ):
             stack.append(_python_dump(item))
     return None
+
+
+def _items(dumped: Iterator[Any]) -> list[Any]:
+    """The items of an ``Iterable`` field in a dump.
+
+    None of an iterator that was not lent, which the encoder need not have
+    read; pydantic's wrapper shows what it wraps only in its repr. Those up to
+    one that cannot be dumped, like a set of models: such an
+    error does not stop the encoder, and `_python_dump` ignores it as well.
+    """
+    items: list[Any] = []
+    if _Kept.__name__ in repr(dumped):
+        with contextlib.suppress(PydanticSerializationError, ValueError, TypeError):
+            items.extend(dumped)
+    return items
+
+
+class _Kept(Iterator[Any]):
+    """Stands in for an iterator, and keeps what it gave to give it again."""
+
+    def __init__(self, source: Iterator[Any]) -> None:
+        self.source = source
+        self.given: list[Any] = []
+        self.failed: Exception | None = None
+        self.start = self.at = 0
+        self.lent: _Lent | None = None
+
+    # As the iterator itself: a model or frozen dataclass is compared by it.
+    def __eq__(self, other: object) -> bool:
+        return self.source is (other.source if isinstance(other, _Kept) else other)
+
+    def __hash__(self) -> int:
+        return hash(self.source)
+
+    def __next__(self) -> Any:
+        if self.lent is not None and self.at == self.start:
+            self.lent.moved.append(self)
+        if self.at == len(self.given):
+            if self.lent is not None and self.lent.ended:
+                raise StopIteration
+            self.given.append(self._from_source())
+            if self.lent is not None:
+                self.lent.swap((self.at, self.given[-1]), of=self.given)
+        self.at += 1
+        return self.given[self.at - 1]
+
+    def _from_source(self) -> Any:
+        if self.failed is not None:  # what it gave must not look like all
+            raise self.failed
+        try:
+            return next(self.source)
+        except StopIteration:
+            raise
+        except Exception as e:
+            self.failed = e
+            raise
+
+
+# Iterators read only by iterating; a file, say, has methods of its own.
+_PLAIN_ITERATORS = {"builtins", "itertools", "pydantic_core._pydantic_core"}
+
+
+class _Lent:
+    """Lets the iterators in the values lent to it be read more than once.
+
+    Encoding a value reads it twice, and what the first pass used up was
+    missing from the second and from the caller's object (#677, #678). Until
+    the ``with`` block ends, a ``_Kept`` takes the place of each iterator in a
+    field of a model or dataclass, a list or a dict. It stays there if it was
+    read. One block spans a whole ``json.dumps``, so that what several values
+    refer to is walked once.
+    """
+
+    def __init__(self) -> None:
+        self.kept: list[tuple[_Kept, Any, Any]] = []
+        self.moved: list[_Kept] = []
+        self.seen: dict[int, Any] = {}
+        # Set to give only what was given before: what the encoder left unread
+        # is not stored, so it is not searched either (it may have no end).
+        self.ended = False
+
+    def lend(self, value: Any) -> bool:
+        """Whether the value's type declares an ``Iterable``; if not, it is left alone."""
+        kinds = (
+            {*map(type, value)}
+            if isinstance(value, (set, frozenset, deque))
+            else {type(value)}
+        )
+        if not any(map(_declares_an_iterable, kinds)):
+            return False
+        self.swap((None, value), of=None)
+        return True
+
+    def swap(self, slot: tuple[Any, Any], *, of: Any) -> None:
+        """Lend what is in a slot, a name or index and its value, of an object."""
+        stack = [(of, *slot)]
+        while stack:
+            target, name, item = stack.pop()
+            if type(item) in _LEAVES:
+                continue
+            if isinstance(item, _Kept) or (
+                isinstance(item, Iterator)
+                and type(item).__module__ in _PLAIN_ITERATORS
+                and target is not None
+            ):
+                item = self._keep(target, name, item).given
+            if id(item) not in self.seen:
+                self.seen[id(item)] = item
+                inside, slots = _slots(item)
+                stack.extend((inside, *each) for each in slots)
+
+    def _keep(self, target: Any, name: Any, source: Iterator[Any]) -> _Kept:
+        kept = source if isinstance(source, _Kept) else _Kept(source)
+        if kept.lent is not self:  # not yet read, if it is in several places
+            kept.lent = self
+            kept.start = kept.at
+        self.kept.append((kept, target, name))
+        _put(target, name, kept)
+        return kept
+
+    def rewind(self) -> None:
+        """Have each iterator give its items from the start again."""
+        while self.moved:
+            kept = self.moved.pop()
+            kept.at = kept.start
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.rewind()
+        for kept, target, name in self.kept:
+            kept.lent = None
+            if not kept.given and kept.failed is None:
+                _put(target, name, kept.source)
+
+
+def _slots(item: Any) -> tuple[Any, list[tuple[Any, Any]]]:
+    """What holds an object's values, and each value with its name or index.
+
+    None for a tuple or a set, which cannot have one replaced.
+    """
+    if isinstance(item, BaseModel):
+        extra = getattr(item, "__pydantic_extra__", None)
+        return vars(item), [*vars(item).items(), ("__pydantic_extra__", extra)]
+    if isinstance(item, (dict, list, tuple, set, frozenset, deque)):
+        values = item.values() if isinstance(item, dict) else item
+        if _LEAVES.issuperset(map(type, values)):
+            return None, []
+        fixed = isinstance(item, (tuple, set, frozenset))
+        slots = item.items() if isinstance(item, dict) else enumerate(item)
+        return None if fixed else item, [*slots]
+    if dataclasses.is_dataclass(item) and not isinstance(item, type):
+        fields = dataclasses.fields(item)
+        return item, [(each.name, getattr(item, each.name, None)) for each in fields]
+    return item, []
+
+
+def _put(target: Any, name: Any, value: Any) -> None:
+    if isinstance(target, (dict, list, deque)):
+        target[name] = value
+    elif target is not None:  # a dataclass, perhaps a frozen one
+        object.__setattr__(target, name, value)
+
+
+@functools.lru_cache(maxsize=256)
+def _declares_an_iterable(kind: Any) -> bool:
+    """Whether a model or dataclass has an ``Iterable`` field, at any depth."""
+    if not (issubclass(kind, BaseModel) or dataclasses.is_dataclass(kind)):
+        return False
+    try:
+        stack: list[Any] = [_adapter(kind).core_schema]
+    except PydanticUserError:  # no schema
+        return False
+    seen = set()
+    while stack:
+        part = stack.pop()
+        if id(part) in seen:
+            continue
+        seen.add(id(part))
+        if isinstance(part, Mapping):
+            if part.get("type") == "generator":
+                return True
+            stack.extend(part.values())
+        elif isinstance(part, (list, tuple)):
+            stack.extend(part)
+    return False
 
 
 def _iterator_in(item: Any) -> bool:
@@ -329,7 +521,7 @@ def _written_fields(value: Any) -> list[Any]:
     return [getattr(value, name, None) for name in names]
 
 
-def _jsonable(value: Any) -> Any:
+def _jsonable(lent: _Lent, value: Any) -> Any:
     """``json.dumps`` fallback: what pydantic would write for ``value``.
 
     Models, dataclasses, ``datetime``, ``Decimal``, ``UUID``, sets and the
@@ -342,7 +534,29 @@ def _jsonable(value: Any) -> Any:
     # text, and a secret is stored as its mask.
     if isinstance(value, _NOT_STORED):
         raise TypeError(msg)
-    if _holds_a_secret(value):
+    try:
+        if lent.lend(value):
+            # Not a set as a whole: its dumped models are dicts, without a hash.
+            dumped = (
+                [*map(_python_dump, value)]
+                if isinstance(value, (set, frozenset, deque))
+                else _python_dump(value)
+            )
+            lent.rewind()
+            # Before the search: pydantic writes an iterator that cannot be
+            # lent only once, and it should be stored rather than searched.
+            encoded = to_jsonable_python(value)
+            lent.rewind()
+            lent.ended = True
+            secret = _find_unkeyable(dumped, iterators=None) is not None
+            lent.ended = False
+            lent.rewind()
+        else:
+            secret = _holds_a_secret(value)
+            encoded = None if secret else to_jsonable_python(value)
+    except (PydanticSerializationError, ValueError) as e:
+        raise TypeError(msg) from e
+    if secret:
         # Stored as "**********", it would be read back, and validated by
         # type_=, as if that were the secret.
         msg = (
@@ -352,10 +566,7 @@ def _jsonable(value: Any) -> Any:
             "dict you build yourself"
         )
         raise TypeError(msg)
-    try:
-        return to_jsonable_python(value)
-    except (PydanticSerializationError, ValueError) as e:
-        raise TypeError(msg) from e
+    return encoded
 
 
 @functools.lru_cache(maxsize=256)
@@ -536,7 +747,9 @@ class CacheManager:
     @staticmethod
     def _encode(value: Any) -> CacheEntry:
         try:
-            content = json.dumps(value, default=_jsonable).encode("utf-8")
+            with _Lent() as lent:
+                default = functools.partial(_jsonable, lent)
+                content = json.dumps(value, default=default).encode("utf-8")
         except ValueError as e:
             # An int over the interpreter's digit limit, or a circular
             # reference: still a value that cannot be stored, which the docs

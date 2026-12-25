@@ -83,7 +83,8 @@ cached wherever it is called. From [`examples/app_cache.py`](https://github.com/
   except a set inside a dataclass or a model. A call with an argument neither
   can encode, or with an iterator or a generator (hashing it would use it up),
   or a model or dataclass that holds one (an `Iterable` field, say; #673; a
-  serializer of a model nested in the argument can still read it first, #678),
+  serializer of a model nested in the argument may read a declared `Iterable`
+  field, and the items it writes are then part of the key, #678),
   raises `CacheXError`, and so does one holding a pydantic secret (`SecretStr`,
   `SecretBytes`, `Secret[...]`) at any depth, dict keys included, even one a
   field serializer writes out in JSON: pydantic writes a secret as `"**********"`, so calls that
@@ -452,7 +453,13 @@ await cache.get("users", type_=list[User])
   depth, is refused with `TypeError`. pydantic would write the field as
   `"**********"`, and a typed read would then hand back a model whose secret
   is that mask. Exclude the field (`user.model_dump(mode="json",
-  exclude={"password"})`) or cache a `dict` you build yourself.
+  exclude={"password"})`) or cache a `dict` you build yourself. A secret
+  inside an `Iterable` field is refused too (from 0.7.5, #677), if the type
+  you store declares that field, at any depth, and pydantic can build a schema
+  for it. Not searched is an iterator held directly by a tuple or a set, one
+  that is neither pydantic's own, a generator, nor a built-in or `itertools`
+  one, and one that a serializer or computed field creates. A model with a
+  `set` or `frozenset` of models or dataclasses in it is not searched at all.
 - pydantic's `ValidationError` quotes the value it rejected, so the one raised
   for a `factory` result can put that value into your logs.
 - Validation runs on every read. For large values read often, measure before

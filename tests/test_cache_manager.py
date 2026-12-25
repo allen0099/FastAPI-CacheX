@@ -2,15 +2,22 @@
 
 import asyncio
 import dataclasses
+import functools
+import itertools
 import logging
 import time
+from collections import deque
 from collections.abc import AsyncGenerator
+from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from decimal import Decimal
 from functools import partial
+from io import BytesIO
 from typing import Annotated
 from typing import Any
 from uuid import UUID
@@ -18,9 +25,14 @@ from uuid import UUID
 import pytest
 import pytest_asyncio
 from pydantic import BaseModel
+from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import Secret
+from pydantic import SecretBytes
 from pydantic import SecretStr
 from pydantic import ValidationError
+from pydantic import computed_field
+from pydantic import field_serializer
 
 from fastapi_cachex.backends.base import BaseCacheBackend
 from fastapi_cachex.backends.memory import MemoryBackend
@@ -1821,6 +1833,438 @@ async def test_a_model_with_a_secret_field_is_refused(
     assert await cache_manager.has("k") is False
     with pytest.raises(TypeError, match="would be stored as its mask"):
         await cache_manager.get_or_set("k", lambda: value)
+
+
+class _Tokens(BaseModel):
+    values: Iterable[SecretStr]
+
+
+class _RawTokens(BaseModel):
+    values: Iterable[SecretBytes]
+
+
+class _Numbers(BaseModel):
+    values: Iterable[int]
+
+
+class _ReadNumbers(BaseModel):
+    values: Iterable[int]
+
+    @field_serializer("values")
+    def _all(self, values: Iterable[int]) -> list[int]:
+        return list(values)
+
+
+class _Shown(Secret[str]):
+    """Its JSON form is not the usual mask."""
+
+    def _display(self) -> str:
+        return "****" + self.get_secret_value()[-2:]
+
+
+class _ReadShown(BaseModel):
+    values: Iterable[_Shown]
+
+    @field_serializer("values")
+    def _all(self, values: Iterable[_Shown]) -> list[_Shown]:
+        return list(values)
+
+
+class _FirstAndSecret(BaseModel):
+    values: Iterable[int]
+    token: _Shown
+
+    @field_serializer("values")
+    def _first(self, values: Iterable[int]) -> int:
+        return next(iter(values))
+
+
+@dataclasses.dataclass(frozen=True)
+class _Credential:
+    token: object
+    scopes: Iterable[object] = ()
+
+
+class _Tag(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+
+
+class _Tagged(BaseModel):
+    """pydantic cannot dump it in python mode: a dict has no hash."""
+
+    tags: set[_Tag]
+    values: Iterable[object] = ()
+
+
+class _TaggedRows(BaseModel):
+    rows: Iterable[_Tagged]
+
+
+class _Queue(BaseModel):
+    values: deque[Iterable[SecretStr]]
+
+
+class _Falsy(BaseModel):
+    values: Iterable[Secret[int]]
+
+
+class _Groups(BaseModel):
+    groups: Iterable[Iterable[SecretStr]]
+
+
+class _TokenRows(BaseModel):
+    rows: Iterable[_Tokens]
+
+
+class _Counted(BaseModel):
+    values: Iterable[SecretStr]
+
+    @field_serializer("values")
+    def _count(self, values: Iterable[SecretStr]) -> int:
+        return len(list(values))
+
+
+class _CountsBeside(BaseModel):
+    values: Iterable[SecretStr]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def count(self) -> int:
+        return len(list(self.values))
+
+
+class _Pages(Iterator[int]):
+    """An iterator that is more than its items."""
+
+    total = 7
+
+    def __next__(self) -> int:
+        raise AssertionError  # nothing asks for a page
+
+
+class _Labelled(BaseModel):
+    """Its serializer does not run for the search, which gets the iterator."""
+
+    pages: Any
+    numbers: Iterable[int] = ()
+
+    @field_serializer("pages", when_used="json")
+    def _type(self, pages: _Pages) -> str:
+        return type(pages).__name__
+
+
+class _Report(BaseModel):
+    pages: Any
+    numbers: Iterable[int] = ()
+
+    @field_serializer("pages")
+    def _type(self, pages: _Pages) -> str:
+        return type(pages).__name__
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def total(self) -> int:
+        return int(self.pages.total)
+
+
+class _Upload(BaseModel):
+    body: Any
+    password: SecretStr
+
+    @field_serializer("body")
+    def _text(self, body: BytesIO) -> str:
+        body.seek(0)
+        return body.read().decode()
+
+
+class _Mixed(BaseModel):
+    values: Iterable[str]
+    note: str
+
+
+class _NumbersAndSecret(BaseModel):
+    values: Iterable[int]
+    token: SecretStr
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(lambda: _Tokens(values=[SecretStr("hunter2")]), id="str"),
+        pytest.param(lambda: _RawTokens(values=[SecretBytes(b"hunter2")]), id="bytes"),
+        pytest.param(
+            lambda: {"rows": [_Tokens(values=[SecretStr(""), SecretStr("hunter2")])]},
+            id="nested",
+        ),
+        pytest.param(
+            # An empty secret elsewhere is still found by its type.
+            lambda: _NumbersAndSecret(values=[1], token=SecretStr("")),
+            id="beside-the-iterable",
+        ),
+        pytest.param(
+            lambda: _ReadShown(values=[_Shown("hunter2")]), id="read-by-a-serializer"
+        ),
+        pytest.param(
+            lambda: _FirstAndSecret(values=[1], token=_Shown("hunter2")),
+            id="beside-one-a-serializer-reads",
+        ),
+        pytest.param(lambda: {_Credential(SecretStr("hunter2"))}, id="set"),
+        pytest.param(
+            lambda: {"a": frozenset({_Credential(SecretStr("hunter2"))})},
+            id="frozenset",
+        ),
+        pytest.param(
+            lambda: {_Credential("", (SecretStr(n) for n in ("hunter2",)))},
+            id="iterator-in-a-set-member",
+        ),
+        pytest.param(
+            lambda: _Queue(values=deque([[SecretStr("hunter2")]])), id="deque"
+        ),
+        pytest.param(lambda: _Falsy(values=[Secret[int](0)]), id="falsy"),
+        pytest.param(
+            lambda: _Upload(body=BytesIO(b"abc"), password=SecretStr("hunter2")),
+            id="beside-a-file",
+        ),
+        pytest.param(
+            lambda: _CountsBeside(values=[SecretStr("hunter2")]),
+            id="read-by-a-computed-field-too",
+        ),
+        pytest.param(
+            lambda: _Groups(groups=[[SecretStr("hunter2")]]), id="iterable-of-iterables"
+        ),
+        pytest.param(
+            lambda: _TokenRows(rows=[_Tokens(values=[SecretStr("hunter2")])]),
+            id="iterable-of-models",
+        ),
+    ],
+)
+async def test_a_secret_in_an_iterable_field_is_refused(
+    cache_manager: CacheManager, value: Callable[[], object]
+) -> None:
+    """It was stored as "**********" (#677).
+
+    pydantic 2.7 cannot write some of them, which is refused as well.
+    """
+    with pytest.raises(TypeError, match="not JSON serializable") as excinfo:
+        await cache_manager.set("k", value())
+
+    assert "hunter2" not in str(excinfo.value)
+    assert await cache_manager.has("k") is False
+
+
+@pytest.mark.parametrize("kind", [_Numbers, _ReadNumbers])
+async def test_an_iterable_field_without_a_secret_is_stored(
+    cache_manager: CacheManager, kind: type[_Numbers | _ReadNumbers]
+) -> None:
+    """The search for a secret must not read it before the encoder: a field
+    serializer then wrote an empty list (#677)."""
+    model = kind(values=[1, 2])
+    await cache_manager.set("k", model)
+
+    assert await cache_manager.get("k") == {"values": [1, 2]}
+    assert list(model.values) == [1, 2]  # not used up
+
+
+async def test_an_iterator_of_a_class_of_its_own_is_left_in_place(
+    cache_manager: CacheManager,
+) -> None:
+    """A serializer may want more of it than its items (a file's name)."""
+    pages = _Pages()
+    report = _Report(pages=pages)
+    await cache_manager.set("k", report)
+
+    assert await cache_manager.get("k") == {
+        "pages": "_Pages",
+        "numbers": [],
+        "total": 7,
+    }
+    assert report.pages is pages
+
+    await cache_manager.set("k", _Labelled(pages=pages))
+    assert await cache_manager.get("k") == {"pages": "_Pages", "numbers": []}
+
+
+async def test_one_model_can_be_stored_again_and_again(
+    cache_manager: CacheManager,
+) -> None:
+    """Each time the stand-in was wrapped in another one."""
+    model = _Numbers(values=[1, 2])
+    for _ in range(3):
+        await cache_manager.set("k", model)
+    first = vars(model)["values"]
+    await cache_manager.set("k", model)
+
+    assert await cache_manager.get("k") == {"values": [1, 2]}
+    assert vars(model)["values"] is first
+    assert not isinstance(first.source, type(first))
+    assert next(iter(model.values)) == 1
+    await cache_manager.set("k", model)  # only what is left
+    assert await cache_manager.get("k") == {"values": [2]}
+    assert list(model.values) == [2]
+
+
+class _Child(BaseModel):
+    values: Iterable[int]
+    parent: "_Child | None" = None
+    children: list["_Child"] = []
+
+    @field_serializer("parent")
+    def _id(self, parent: object) -> int:
+        return 0
+
+
+async def test_what_rows_share_is_walked_once(
+    cache_manager: CacheManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each row walked its parent, and so all its siblings."""
+    from fastapi_cachex import manager as module
+
+    walked: list[object] = []
+    slots = module._slots
+
+    def counting(item: object) -> tuple[Any, list[tuple[Any, Any]]]:
+        walked.append(item)
+        return slots(item)
+
+    monkeypatch.setattr(module, "_slots", counting)
+    parent = _Child(values=[])
+    parent.children = [_Child(values=[n], parent=parent) for n in range(100)]
+    await cache_manager.set("k", parent.children)
+
+    assert (await cache_manager.get("k"))[99]["values"] == [99]
+    assert len(walked) < 500
+
+
+class _Remembers(BaseModel):
+    """Reads its iterator once and keeps the result."""
+
+    values: Iterable[int]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @functools.cached_property
+    def total(self) -> int:
+        return sum(self.values)
+
+
+async def test_what_a_model_remembers_is_computed_from_its_items(
+    cache_manager: CacheManager,
+) -> None:
+    model = _Remembers(values=[1, 2])
+    await cache_manager.set("k", {"nested": model})
+
+    assert await cache_manager.get("k") == {"nested": {"values": [1, 2], "total": 3}}
+    assert model.total == 3
+
+
+async def test_a_set_of_models_is_no_obstacle(cache_manager: CacheManager) -> None:
+    row = {"tags": [{"name": "a"}], "values": [1]}
+    tagged = [_Tagged(tags={_Tag(name="a")}, values=[1]) for _ in range(3)]
+    await cache_manager.set(
+        "k", {"one": tagged[0], "all": _TaggedRows(rows=tagged[1:])}
+    )
+
+    assert await cache_manager.get("k") == {"one": row, "all": {"rows": [row, row]}}
+
+
+async def test_what_a_failing_serializer_read_is_put_back(
+    cache_manager: CacheManager,
+) -> None:
+    class Fails(BaseModel):
+        values: Iterable[int]
+
+        @field_serializer("values")
+        def _fail(self, values: Iterable[int]) -> int:
+            next(iter(values))
+            raise ValueError
+
+    model = Fails(values=[1, 2])
+    with pytest.raises(TypeError):
+        await cache_manager.set("k", model)
+    assert list(model.values) == [1, 2]
+
+
+async def test_an_endless_iterator_is_read_no_further_than_the_encoder_does(
+    cache_manager: CacheManager,
+) -> None:
+    class First(BaseModel):
+        values: Iterable[int]
+
+        @field_serializer("values", when_used="json")
+        def _first(self, values: Iterable[int]) -> list[int]:
+            return list(itertools.islice(values, 2))
+
+    model = First(values=itertools.count())
+    await cache_manager.set("k", model)
+
+    assert await cache_manager.get("k") == {"values": [0, 1]}
+    assert list(itertools.islice(model.values, 3)) == [0, 1, 2]
+
+
+async def test_a_stored_dataclass_keeps_its_hash(cache_manager: CacheManager) -> None:
+    credential = _Credential("a", (n for n in (1, 2)))
+    known = {credential}
+    twin = dataclasses.replace(credential)
+    await cache_manager.set("k", credential)
+
+    assert await cache_manager.get("k") == {"token": "a", "scopes": [1, 2]}
+    assert credential in known
+    assert credential == twin
+
+
+async def test_a_failed_store_keeps_the_items(cache_manager: CacheManager) -> None:
+    model = _Numbers(values=[1, 2])
+    await cache_manager.set("k", model)
+    with pytest.raises(TypeError):
+        await cache_manager.set("k", [model, object()])
+
+    assert list(model.values) == [1, 2]
+
+
+async def test_what_a_serializer_leaves_unread_is_not_lost(
+    cache_manager: CacheManager,
+) -> None:
+    class First(BaseModel):
+        values: Iterable[int]
+
+        @field_serializer("values")
+        def _first(self, values: Iterable[int]) -> int:
+            return next(iter(values))
+
+    model = First(values=[1, 2, 3])
+    await cache_manager.set("k", model)
+
+    assert await cache_manager.get("k") == {"values": 1}
+    assert list(model.values) == [1, 2, 3]
+
+
+async def test_a_failed_encoding_leaves_no_shortened_iterator(
+    cache_manager: CacheManager,
+) -> None:
+    """What was read is gone, as before: it must not look like the whole."""
+
+    def numbers() -> Iterator[int]:
+        yield 1
+        raise RuntimeError
+
+    model = _Numbers(values=numbers())
+    with pytest.raises((RuntimeError, TypeError)):
+        await cache_manager.set("k", model)
+    with pytest.raises(RuntimeError):
+        list(model.values)
+
+
+async def test_only_a_secret_that_is_written_counts(
+    cache_manager: CacheManager,
+) -> None:
+    """Text that looks like a mask is no secret, nor is one a serializer drops."""
+    mask = "*" * 10
+    await cache_manager.set("k", _Mixed(values=[mask], note=mask))
+    assert await cache_manager.get("k") == {"values": [mask], "note": mask}
+
+    await cache_manager.set("k", _Counted(values=[SecretStr("a"), SecretStr("b")]))
+    assert await cache_manager.get("k") == {"values": 2}
 
 
 async def test_a_model_without_its_secret_field_is_stored(

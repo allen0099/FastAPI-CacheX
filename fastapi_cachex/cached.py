@@ -13,6 +13,7 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from datetime import timedelta
+from functools import partial
 from functools import wraps
 from typing import Any
 from typing import Concatenate
@@ -34,6 +35,7 @@ from .exceptions import CacheXError
 from .manager import CacheManager
 from .manager import _adapter
 from .manager import _find_unkeyable
+from .manager import _Lent
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +74,7 @@ def _model_json(value: object) -> Any:
         return _UNCHECKED
 
 
-def _jsonable_form(value: object) -> object:
+def _jsonable_form(lent: _Lent, value: object) -> object:
     """``value`` as JSON-ready data for its key; a set is sorted."""
     kind = type(value)
     if isinstance(value, Iterator):
@@ -86,7 +88,10 @@ def _jsonable_form(value: object) -> object:
         # too. A set inside a dataclass or a model is not sorted.
         return sorted(
             json.dumps(
-                item, sort_keys=True, separators=(",", ":"), default=_jsonable_argument
+                item,
+                sort_keys=True,
+                separators=(",", ":"),
+                default=partial(_jsonable_argument, lent),
             )
             for item in value
         )
@@ -97,7 +102,7 @@ def _jsonable_form(value: object) -> object:
         raise TypeError(msg) from e
 
 
-def _jsonable_argument(value: object) -> object:
+def _jsonable_argument(lent: _Lent, value: object) -> object:
     """An argument ``json`` cannot encode, as JSON tagged with its type (#577).
 
     ``datetime``, ``Decimal``, ``UUID``, ``bytes`` (as base64), a set, a
@@ -115,6 +120,7 @@ def _jsonable_argument(value: object) -> object:
     kind = type(value)
     encoded = _model_json(value)
     if encoded is _UNCHECKED:
+        lent.lend(value)
         found = _find_unkeyable(value, iterators=True)
         if found == "iterator" and not isinstance(value, Iterator):
             # An `Iterable` field, say: encoding it would use it up, and the
@@ -135,7 +141,9 @@ def _jsonable_argument(value: object) -> object:
                 "its mask"
             )
             raise TypeError(msg)
-        encoded = _jsonable_form(value)
+        lent.rewind()  # a serializer may have read an iterator (#678)
+        encoded = _jsonable_form(lent, value)
+        lent.rewind()
     return {"$type": f"{kind.__module__}.{kind.__qualname__}", "value": encoded}
 
 
@@ -461,12 +469,13 @@ class CachedFunction(Generic[P, R]):
 
     def _default_key(self, arguments: dict[str, Any]) -> str:
         try:
-            canonical = json.dumps(
-                arguments,
-                sort_keys=True,
-                separators=(",", ":"),
-                default=_jsonable_argument,
-            )
+            with _Lent() as lent:
+                canonical = json.dumps(
+                    arguments,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=partial(_jsonable_argument, lent),
+                )
         except (TypeError, ValueError) as e:
             msg = (
                 f"@cached cannot build a key for {self._name}: an argument is not "

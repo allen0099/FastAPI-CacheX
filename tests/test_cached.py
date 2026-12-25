@@ -34,6 +34,7 @@ from pydantic import SecretStr
 from pydantic import SerializeAsAny
 from pydantic import Tag
 from pydantic import computed_field
+from pydantic import create_model
 from pydantic import field_serializer
 from pydantic import field_validator
 from pydantic_core import core_schema
@@ -1058,6 +1059,83 @@ async def test_a_model_holding_an_iterator_is_refused_and_not_used_up(
 class _ExcludedStream(BaseModel):
     amount: Decimal  # off the fast path, so the search runs
     values: typing.Iterable[object] = Field(exclude=True)
+
+
+class _HoldsReaders(BaseModel):
+    rows: list[_ReadBySerializer] = []
+    by_name: dict[str, _ReadBySerializer] = {}
+    data: _DataReadBySerializer | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _DataHoldsReader:
+    inner: _ReadBySerializer
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda values: _HoldsReaders(rows=[_ReadBySerializer(values=values)]),
+        lambda values: _HoldsReaders(by_name={"a": _ReadBySerializer(values=values)}),
+        lambda values: _HoldsReaders(data=_DataReadBySerializer(values=values)),
+        lambda values: _DataHoldsReader(inner=_ReadBySerializer(values=values)),
+        lambda values: {"a": [_HoldsReaders(rows=[_ReadBySerializer(values=values)])]},
+    ],
+    ids=["list", "dict", "dataclass", "in-a-dataclass", "in-containers"],
+)
+async def test_an_iterator_a_nested_serializer_writes_is_keyed_and_kept(
+    manager: CacheManager, wrap: Callable[[list[int]], typing.Any]
+) -> None:
+    """The search for a secret used it up: calls that differed only in it
+    shared a key, and the function got nothing (#678)."""
+    given: list[object] = []
+
+    @cached(ttl=60, manager=manager)
+    async def load(argument: typing.Any) -> int:
+        given.append(load.cache_key(argument))
+        return len(given)
+
+    first, again, other = wrap([1, 2]), wrap([1, 2]), wrap([3])
+
+    assert [await load(first), await load(again), await load(other)] == [1, 1, 2]
+    # What the function gets still holds the items.
+    assert given == [load.cache_key(wrap([1, 2])), load.cache_key(wrap([3]))]
+    assert given[0] != given[1]
+
+
+async def test_an_iterator_a_nested_model_leaves_unread_is_still_refused(
+    manager: CacheManager,
+) -> None:
+    @cached(ttl=60, manager=manager)
+    async def load(argument: _Batch) -> int:
+        return 1
+
+    batch = _Batch(stream=_Stream(values=[1, 2]))
+    untouched = vars(batch.stream)["values"]
+    with pytest.raises(CacheXError, match="iterator"):
+        await load(batch)
+    assert vars(batch.stream)["values"] is untouched
+
+
+@pytest.mark.skipif(
+    "polymorphic_serialization" not in ConfigDict.__annotations__,
+    reason="this pydantic has no polymorphic_serialization",
+)
+def test_a_secret_written_by_polymorphic_serialization_is_refused(
+    manager: CacheManager,
+) -> None:
+    """The declared type, which the quick path looks at, does not show it."""
+    config: typing.Any = {"polymorphic_serialization": True}
+    base = create_model("Base", __config__=config, n=(int, 0))
+    token = create_model("Token", __base__=base, token=(SecretStr, ...))
+    holder = create_model("Holder", inner=(base, ...))
+
+    @cached(ttl=60, manager=manager)
+    async def load(argument: typing.Any) -> int:
+        return 1
+
+    with pytest.raises(CacheXError, match="secret"):
+        load.cache_key(holder(inner=token(token=SecretStr("a"))))
 
 
 async def test_an_iterator_in_an_excluded_field_is_left_out_as_before(
