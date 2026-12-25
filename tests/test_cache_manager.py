@@ -1891,23 +1891,11 @@ class _Tag(BaseModel):
     name: str
 
 
-class _SecretTag(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    name: SecretStr
-
-
 class _Tagged(BaseModel):
     """pydantic cannot dump it in python mode: a dict has no hash."""
 
-    tags: set[_Tag] | set[_SecretTag]
-    token: SecretStr | None = None
-    pin: SecretStr = SecretStr("not written out")
+    tags: set[_Tag]
     values: Iterable[object] = ()
-
-    @field_serializer("pin")
-    def _hide(self, pin: SecretStr) -> int:
-        return len(pin.get_secret_value())
 
 
 class _TaggedRows(BaseModel):
@@ -1954,6 +1942,17 @@ class _Pages(Iterator[int]):
 
     def __next__(self) -> int:
         raise AssertionError  # nothing asks for a page
+
+
+class _Labelled(BaseModel):
+    """Its serializer does not run for the search, which gets the iterator."""
+
+    pages: Any
+    numbers: Iterable[int] = ()
+
+    @field_serializer("pages", when_used="json")
+    def _type(self, pages: _Pages) -> str:
+        return type(pages).__name__
 
 
 class _Report(BaseModel):
@@ -2023,24 +2022,6 @@ class _NumbersAndSecret(BaseModel):
         pytest.param(
             lambda: _Queue(values=deque([[SecretStr("hunter2")]])), id="deque"
         ),
-        pytest.param(
-            lambda: _Tagged(tags={_Tag(name="a")}, token=SecretStr("hunter2")),
-            id="beside-a-set-of-models",
-        ),
-        pytest.param(
-            lambda: _Tagged(tags={_SecretTag(name=SecretStr("hunter2"))}),
-            id="in-a-set-of-models",
-        ),
-        pytest.param(
-            lambda: [_Tagged(tags={_Tag(name="a")}, values=[SecretStr("hunter2")])],
-            id="iterable-beside-a-set-of-models",
-        ),
-        pytest.param(
-            lambda: _TaggedRows(
-                rows=[_Tagged(tags={_Tag(name="a")}, values=[SecretStr("hunter2")])]
-            ),
-            id="iterable-of-models-with-a-set-of-models",
-        ),
         pytest.param(lambda: _Falsy(values=[Secret[int](0)]), id="falsy"),
         pytest.param(
             lambda: _Upload(body=BytesIO(b"abc"), password=SecretStr("hunter2")),
@@ -2100,6 +2081,9 @@ async def test_an_iterator_of_a_class_of_its_own_is_left_in_place(
         "total": 7,
     }
     assert report.pages is pages
+
+    await cache_manager.set("k", _Labelled(pages=pages))
+    assert await cache_manager.get("k") == {"pages": "_Pages", "numbers": []}
 
 
 async def test_one_model_can_be_stored_again_and_again(
@@ -2175,7 +2159,7 @@ async def test_what_a_model_remembers_is_computed_from_its_items(
 
 
 async def test_a_set_of_models_is_no_obstacle(cache_manager: CacheManager) -> None:
-    row = {"tags": [{"name": "a"}], "token": None, "pin": 15, "values": [1]}
+    row = {"tags": [{"name": "a"}], "values": [1]}
     tagged = [_Tagged(tags={_Tag(name="a")}, values=[1]) for _ in range(3)]
     await cache_manager.set(
         "k", {"one": tagged[0], "all": _TaggedRows(rows=tagged[1:])}

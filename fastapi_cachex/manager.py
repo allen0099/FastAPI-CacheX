@@ -1,6 +1,7 @@
 """Generic application-level cache manager for FastAPI-CacheX."""
 
 import asyncio
+import contextlib
 import contextvars
 import dataclasses
 import fnmatch
@@ -198,9 +199,8 @@ def _python_dump(value: Any) -> Any:
     Dumped in python mode, where the secrets survive (the JSON form has
     already masked them); an excluded field is not in the dump, and is not
     stored either. A dataclass pydantic cannot build a schema for is read
-    field by field instead, and so is one that cannot be dumped in python mode
-    though the encoder can write it: a set of models would become a set of
-    dicts, which have no hash. A list or deque of such is returned as it is.
+    field by field instead. None for a value pydantic cannot dump: the
+    encoder raises for it right after.
     """
     try:
         adapter = _adapter(type(value))
@@ -214,15 +214,7 @@ def _python_dump(value: Any) -> Any:
     try:
         return adapter.dump_python(value, warnings=False)
     except (PydanticSerializationError, ValueError, TypeError):
-        if isinstance(value, (list, deque)):
-            return value
-    dumped = []
-    for name, field in _written_fields(value).items():
-        try:
-            dumped.append(adapter.dump_python(value, include={name}, warnings=False))
-        except (PydanticSerializationError, ValueError, TypeError):
-            dumped.append(field)
-    return dumped
+        return None
 
 
 def _plain_dict(item: Any) -> bool:
@@ -290,12 +282,27 @@ def _find_unkeyable(value: Any, *, iterators: bool | None) -> str | None:
             _push_inner(stack, item)
             _push_inner(stack, item.values())
         elif isinstance(item, containers):
-            _push_inner(stack, [*item] if isinstance(item, Iterator) else item)
+            _push_inner(stack, _items(item) if isinstance(item, Iterator) else item)
         elif isinstance(item, BaseModel) or (
             dataclasses.is_dataclass(item) and not isinstance(item, type)
         ):
             stack.append(_python_dump(item))
     return None
+
+
+def _items(dumped: Iterator[Any]) -> list[Any]:
+    """The items of an ``Iterable`` field in a dump.
+
+    None of an iterator that was not lent, which the encoder need not have
+    read; pydantic's wrapper shows what it wraps only in its repr. Those up to
+    one that cannot be dumped, like a set of models: such an
+    error does not stop the encoder, and `_python_dump` ignores it as well.
+    """
+    items: list[Any] = []
+    if _Kept.__name__ in repr(dumped):
+        with contextlib.suppress(PydanticSerializationError, ValueError, TypeError):
+            items.extend(dumped)
+    return items
 
 
 class _Kept(Iterator[Any]):
@@ -407,18 +414,6 @@ class _Lent:
             kept = self.moved.pop()
             kept.at = kept.start
 
-    def holds_a_secret(self, dumped: Any) -> bool:
-        """``_holds_a_secret`` for a dump, with what its iterators gave."""
-        self.ended = True
-        try:
-            return _find_unkeyable(dumped, iterators=None) is not None
-        except (PydanticSerializationError, ValueError, TypeError):
-            # An item that cannot be dumped (see `_python_dump`): each by itself.
-            return _holds_a_secret([dumped, *(each.given for each, *_ in self.kept)])
-        finally:
-            self.ended = False
-            self.rewind()
-
     def __enter__(self) -> Self:
         return self
 
@@ -494,7 +489,7 @@ def _iterator_in(item: Any) -> bool:
     return (
         isinstance(item, BaseModel)
         or (dataclasses.is_dataclass(item) and not isinstance(item, type))
-    ) and any(isinstance(field, Iterator) for field in _written_fields(item).values())
+    ) and any(isinstance(field, Iterator) for field in _written_fields(item))
 
 
 @functools.lru_cache(maxsize=256)
@@ -516,14 +511,14 @@ def _written_names(kind: Any) -> tuple[str, ...]:
     return tuple(name for name in names if name not in excluded)
 
 
-def _written_fields(value: Any) -> dict[str, Any]:
-    """A model's or dataclass's ``_written_names`` and extras, with their values."""
+def _written_fields(value: Any) -> list[Any]:
+    """The values of a model's or dataclass's ``_written_names`` and extras."""
     names = _written_names(value.__class__)
     if isinstance(value, BaseModel):
         own = vars(value)
         extra = getattr(value, "__pydantic_extra__", None) or {}
-        return {name: own[name] for name in names if name in own} | extra
-    return {name: getattr(value, name, None) for name in names}
+        return [own[name] for name in names if name in own] + [*extra.values()]
+    return [getattr(value, name, None) for name in names]
 
 
 def _jsonable(lent: _Lent, value: Any) -> Any:
@@ -541,15 +536,21 @@ def _jsonable(lent: _Lent, value: Any) -> Any:
         raise TypeError(msg)
     try:
         if lent.lend(value):
-            # A set of dumped models is not possible: a dict has no hash.
-            in_set = isinstance(value, (set, frozenset))
-            dumped = _python_dump([*value] if in_set else value)
+            # Not a set as a whole: its dumped models are dicts, without a hash.
+            dumped = (
+                [*map(_python_dump, value)]
+                if isinstance(value, (set, frozenset, deque))
+                else _python_dump(value)
+            )
             lent.rewind()
             # Before the search: pydantic writes an iterator that cannot be
             # lent only once, and it should be stored rather than searched.
             encoded = to_jsonable_python(value)
             lent.rewind()
-            secret = lent.holds_a_secret(dumped)
+            lent.ended = True
+            secret = _find_unkeyable(dumped, iterators=None) is not None
+            lent.ended = False
+            lent.rewind()
         else:
             secret = _holds_a_secret(value)
             encoded = None if secret else to_jsonable_python(value)
