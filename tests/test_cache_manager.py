@@ -27,6 +27,7 @@ import pytest_asyncio
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import RootModel
 from pydantic import Secret
 from pydantic import SecretBytes
 from pydantic import SecretStr
@@ -2156,6 +2157,95 @@ async def test_what_a_model_remembers_is_computed_from_its_items(
 
     assert await cache_manager.get("k") == {"nested": {"values": [1, 2], "total": 3}}
     assert model.total == 3
+
+
+class _SecretTag(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: SecretStr
+
+
+class _TaggedSecret(_Tagged):
+    """What its parent does not declare is not written for a field of that type."""
+
+    token: SecretStr
+
+
+class _ComputedSecret(_Tagged):
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def token(self) -> SecretStr:
+        return SecretStr("hunter2")
+
+
+class _HiddenSecret(_TaggedSecret):
+    @field_serializer("token")
+    def _length(self, token: SecretStr) -> int:
+        return len(token.get_secret_value())
+
+
+_TAGS = {_Tag(name="a")}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(
+            lambda: _TaggedSecret(tags=_TAGS, token=SecretStr("hunter2")), id="field"
+        ),
+        pytest.param(
+            lambda: [{"a": _TaggedSecret(tags=_TAGS, token=SecretStr("hunter2"))}],
+            id="nested",
+        ),
+        pytest.param(
+            lambda: _Tagged(tags=_TAGS, values=[SecretStr("hunter2")]), id="iterable"
+        ),
+        pytest.param(
+            lambda: _TaggedRows(
+                rows=[_Tagged(tags=_TAGS, values=[SecretStr("hunter2")])]
+            ),
+            id="iterable-of-models",
+        ),
+        pytest.param(
+            lambda: _Tagged(
+                tags=_TAGS, values=[{SecretStr("hunter2"): [_Falsy.__name__]}]
+            ),
+            id="dict-key",
+        ),
+        pytest.param(lambda: _ComputedSecret(tags=_TAGS), id="computed-field"),
+        pytest.param(
+            lambda: RootModel[set[_SecretTag]]({_SecretTag(name=SecretStr("hunter2"))}),
+            id="in-the-set",
+        ),
+    ],
+)
+async def test_a_secret_beside_a_set_of_models_is_refused(
+    cache_manager: CacheManager, value: Callable[[], object]
+) -> None:
+    """The whole model went unsearched, and the secret was stored as its mask (#730).
+
+    pydantic 2.7 cannot write some of them, which is refused as well.
+    """
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        await cache_manager.set("k", value())
+
+
+async def test_a_secret_that_is_not_written_beside_a_set_of_models_is_no_obstacle(
+    cache_manager: CacheManager,
+) -> None:
+    rows = _TaggedRows(rows=[_TaggedSecret(tags=_TAGS, token=SecretStr("hunter2"))])
+    await cache_manager.set("k", rows)
+    assert await cache_manager.get("k") == {
+        "rows": [{"tags": [{"name": "a"}], "values": []}]
+    }
+
+    mask = "*" * 10  # text, not the mask of a secret
+    await cache_manager.set("k", _Tagged(tags=_TAGS, values=[mask]))
+    assert await cache_manager.get("k") == {"tags": [{"name": "a"}], "values": [mask]}
+
+    hidden = _HiddenSecret(tags=_TAGS, token=SecretStr("hunter2"))
+    await cache_manager.set("k", hidden)
+    assert (await cache_manager.get("k"))["token"] == 7
 
 
 async def test_a_set_of_models_is_no_obstacle(cache_manager: CacheManager) -> None:

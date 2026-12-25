@@ -36,6 +36,7 @@ from .manager import CacheManager
 from .manager import _adapter
 from .manager import _find_unkeyable
 from .manager import _Lent
+from .manager import _wrote_a_mask
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,10 @@ def _jsonable_argument(lent: _Lent, value: object) -> object:
                 "building its key would use up"
             )
             raise TypeError(msg)
-        if found == "secret":
+        if found != "secret":
+            lent.rewind()  # a serializer may have read an iterator (#678)
+            encoded = _jsonable_form(lent, value)
+        if found == "secret" or (found == "unseen" and _wrote_a_mask(value, encoded)):
             # pydantic writes a secret as "**********", so calls that differ
             # only in it would share one key, and one caller get another's
             # result (#654).
@@ -141,8 +145,6 @@ def _jsonable_argument(lent: _Lent, value: object) -> object:
                 "its mask"
             )
             raise TypeError(msg)
-        lent.rewind()  # a serializer may have read an iterator (#678)
-        encoded = _jsonable_form(lent, value)
         lent.rewind()
     return {"$type": f"{kind.__module__}.{kind.__qualname__}", "value": encoded}
 

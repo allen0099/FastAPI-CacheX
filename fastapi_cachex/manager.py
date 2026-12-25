@@ -193,14 +193,17 @@ _LEAVES = frozenset(
 )
 
 
+_UNDUMPED = object()
+
+
 def _python_dump(value: Any) -> Any:
     """A model or dataclass as plain data, its secret objects kept.
 
     Dumped in python mode, where the secrets survive (the JSON form has
     already masked them); an excluded field is not in the dump, and is not
     stored either. A dataclass pydantic cannot build a schema for is read
-    field by field instead. None for a value pydantic cannot dump: the
-    encoder raises for it right after.
+    field by field instead. ``_UNDUMPED`` for a value pydantic cannot dump in
+    this mode; the encoder may raise for it right after, or not (#730).
     """
     try:
         adapter = _adapter(type(value))
@@ -214,7 +217,7 @@ def _python_dump(value: Any) -> Any:
     try:
         return adapter.dump_python(value, warnings=False)
     except (PydanticSerializationError, ValueError, TypeError):
-        return None
+        return _UNDUMPED
 
 
 def _plain_dict(item: Any) -> bool:
@@ -240,13 +243,11 @@ def _push_inner(stack: list[Any], items: Iterable[Any]) -> None:
         )
 
 
-def _holds_a_secret(value: Any) -> bool:
-    """Whether a value has a secret pydantic would write as its mask."""
-    return _find_unkeyable(value, iterators=False) is not None
-
-
 def _find_unkeyable(value: Any, *, iterators: bool | None) -> str | None:
     """What in a value would make a bad key: ``"secret"``, ``"iterator"`` or None.
+
+    ``"unseen"`` if neither was found but a part of it cannot be dumped: only
+    ``_wrote_a_mask`` can then tell.
 
     ``"secret"`` for a secret pydantic would write as its mask, and
     ``"iterator"`` for an iterator, looked for only if ``iterators`` is set.
@@ -287,7 +288,53 @@ def _find_unkeyable(value: Any, *, iterators: bool | None) -> str | None:
             dataclasses.is_dataclass(item) and not isinstance(item, type)
         ):
             stack.append(_python_dump(item))
-    return None
+    return "unseen" if id(_UNDUMPED) in seen else None
+
+
+def _wrote_a_mask(value: Any, encoded: Any) -> bool:
+    """Whether the JSON form of a value holds the mask of a secret in the value.
+
+    For one ``_find_unkeyable`` could not see into: pydantic cannot dump a set
+    of models in python mode, as a dict has no hash (#730). A secret alone is
+    no reason to refuse, since the declared types may not write it.
+    """
+    masks = {str(item) for item in _parts(value) if isinstance(item, _SECRETS)}
+    return bool(masks) and any(
+        isinstance(part, str) and part in masks for part in _parts(encoded)
+    )
+
+
+def _parts(value: Any) -> Iterator[Any]:
+    """A value and all it holds, each object once: fields, items, dict keys."""
+    stack = [value]
+    seen: dict[int, Any] = {}
+    while stack:
+        item = stack.pop()
+        yield item
+        if type(item) in _LEAVES or id(item) in seen:
+            continue
+        seen[id(item)] = item
+        if isinstance(item, dict):
+            stack.extend(item)
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset, deque)):
+            stack.extend(item)
+        elif isinstance(item, _Kept):
+            stack.extend(item.given)
+        elif isinstance(item, Enum):
+            stack.append(item.value)
+        else:
+            stack.extend(inner for _, inner in _slots(item)[1])
+        kind: Any = type(item)
+        for name in _computed_names(kind):
+            with contextlib.suppress(Exception):
+                stack.append(getattr(item, name))
+
+
+@functools.lru_cache(maxsize=256)
+def _computed_names(kind: Any) -> tuple[str, ...]:
+    decorators = getattr(kind, "__pydantic_decorators__", None)
+    return tuple(getattr(decorators, "computed_fields", ()))
 
 
 def _items(dumped: Iterator[Any]) -> list[Any]:
@@ -295,13 +342,14 @@ def _items(dumped: Iterator[Any]) -> list[Any]:
 
     None of an iterator that was not lent, which the encoder need not have
     read; pydantic's wrapper shows what it wraps only in its repr. Those up to
-    one that cannot be dumped, like a set of models: such an
-    error does not stop the encoder, and `_python_dump` ignores it as well.
+    one that cannot be dumped, like a set of models, with ``_UNDUMPED`` last.
     """
     items: list[Any] = []
     if _Kept.__name__ in repr(dumped):
-        with contextlib.suppress(PydanticSerializationError, ValueError, TypeError):
+        try:
             items.extend(dumped)
+        except (PydanticSerializationError, ValueError, TypeError):
+            items.append(_UNDUMPED)
     return items
 
 
@@ -548,14 +596,15 @@ def _jsonable(lent: _Lent, value: Any) -> Any:
             encoded = to_jsonable_python(value)
             lent.rewind()
             lent.ended = True
-            secret = _find_unkeyable(dumped, iterators=None) is not None
+            found = _find_unkeyable(dumped, iterators=None)
             lent.ended = False
-            lent.rewind()
         else:
-            secret = _holds_a_secret(value)
-            encoded = None if secret else to_jsonable_python(value)
+            found = _find_unkeyable(value, iterators=False)
+            encoded = None if found == "secret" else to_jsonable_python(value)
     except (PydanticSerializationError, ValueError) as e:
         raise TypeError(msg) from e
+    secret = found == "secret" or (found == "unseen" and _wrote_a_mask(value, encoded))
+    lent.rewind()
     if secret:
         # Stored as "**********", it would be read back, and validated by
         # type_=, as if that were the secret.
