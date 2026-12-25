@@ -24,9 +24,6 @@ from fastapi.security import APIKeyHeader
 from pydantic import AliasChoices
 from pydantic import AliasPath
 from pydantic import BaseModel
-from pydantic import BeforeValidator
-from pydantic import PlainValidator
-from pydantic import WrapValidator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import _tags
@@ -254,31 +251,44 @@ def _models_of(annotation: object) -> list[type[BaseModel]]:
     return [model for kind in get_args(annotation) for model in _models_of(kind)]
 
 
-def _reads_only_its_fields(model: type[BaseModel]) -> bool:
-    """Whether a model cannot see a cookie that none of its fields names (#726).
+def _reads_only_its_fields(param: object) -> bool:
+    """Whether a model parameter sees no cookie its fields do not name (#726).
 
     FastAPI passes a ``Cookie()`` model every cookie sent. Extra fields, a
     validator that runs before the fields, an ``__init__`` of its own and a
-    ``RootModel`` can all read them. Fails closed: anything but a plain model,
-    with or without ``mode="after"`` validators, may.
+    ``RootModel`` can all read them. Judged by the schema FastAPI validates
+    with, which also has what is on the parameter: a ``BeforeValidator``,
+    ``SkipValidation``. Fails closed: anything not known to be plain may.
     """
+    refs: dict[str, Any] = {}
 
-    def inside(schema: Any) -> Any:
-        while isinstance(schema, dict) and schema["type"] in (
-            "definitions",
-            "function-after",
-        ):
-            schema = schema["schema"]
-        return schema if isinstance(schema, dict) else {"type": None}
+    def plain(schema: Any) -> bool:
+        kind = schema["type"]
+        if kind == "definitions":
+            refs.update({each["ref"]: each for each in schema["definitions"]})
+        elif kind == "definition-ref":
+            return plain(refs[schema["schema_ref"]])
+        elif kind == "union":
+            scalars = ("none", "str", "int", "float", "bool")
+            return all(
+                each["type"] in scalars or plain(each) for each in schema["choices"]
+            )
+        elif kind == "model-fields":
+            return bool(schema.get("extra_behavior") != "allow")
+        elif kind == "model":
+            if (
+                schema.get("custom_init")
+                or schema.get("config", {}).get("extra_fields_behavior") == "allow"
+            ):
+                return False
+        elif kind not in ("default", "nullable", "function-after", "json"):
+            return False
+        return plain(schema["schema"])
 
-    outer = inside(getattr(model, "__pydantic_core_schema__", None))
-    return (
-        outer["type"] == "model"
-        and not outer.get("custom_init")
-        and not outer.get("root_model")
-        and inside(outer["schema"])["type"] == "model-fields"
-        and model.model_config.get("extra") != "allow"
-    )
+    try:
+        return plain(param._type_adapter.core_schema)  # type: ignore[attr-defined]  # noqa: SLF001
+    except Exception:  # noqa: BLE001 - another FastAPI, or an unusual schema
+        return False
 
 
 def _field_names(name: str, info: object) -> set[str]:
@@ -313,11 +323,7 @@ def _cookie_names(param: object) -> set[str]:
     for model in models:
         for name, declared in model.model_fields.items():
             names |= _field_names(name, declared)
-    # A validator on the parameter gets what a model gets: every cookie.
-    early = (BeforeValidator, PlainValidator, WrapValidator)
-    if not all(map(_reads_only_its_fields, models)) or (
-        models and any(isinstance(m, early) for m in getattr(info, "metadata", ()))
-    ):
+    if models and not _reads_only_its_fields(param):
         names.add(_ANY_COOKIE)
     return names
 

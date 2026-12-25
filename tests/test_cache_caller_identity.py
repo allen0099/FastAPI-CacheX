@@ -28,11 +28,14 @@ from fastapi.security import APIKeyHeader
 from fastapi.security import APIKeyQuery
 from fastapi.testclient import TestClient
 from pydantic import AliasChoices
+from pydantic import AliasPath
 from pydantic import BaseModel
 from pydantic import BeforeValidator
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import PlainValidator
 from pydantic import RootModel
+from pydantic import SkipValidation
 from pydantic import model_validator
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -292,6 +295,39 @@ class _RootCookies(RootModel[dict[str, str]]):
     pass
 
 
+# FastAPI builds a deferred model's validator on the first request, and lets
+# pydantic's warning about the parameter's alias through.
+_DEFERRED = pytest.mark.filterwarnings("ignore:The 'alias' attribute with value")
+
+
+class _DeferredCookies(_OtherCookies):
+    """On pydantic 2.7 its class shows the parent's schema, without validator."""
+
+    model_config = ConfigDict(defer_build=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_name(cls, data: Any) -> Any:
+        return {"other": data.get("tok")}
+
+
+class _PathCookies(BaseModel):
+    sid: str | None = Field(
+        None, validation_alias=AliasChoices(AliasPath("tok"), "nope")
+    )
+
+
+class _PlainDeferredCookies(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
+    other: str | None = None
+
+
+class _RecursiveCookies(BaseModel):
+    other: str | None = None
+    inner: "_RecursiveCookies | None" = None
+
+
 class _CheckedCookies(BaseModel):
     """Sees only its own fields: `mode="after"` gets the finished model."""
 
@@ -325,6 +361,23 @@ class _CheckedCookies(BaseModel):
             ],
             id="validator-on-the-parameter",
         ),
+        pytest.param(
+            Annotated[
+                _OtherCookies,
+                PlainValidator(lambda data: data.get("tok")),
+                Cookie(),
+            ],
+            id="plain-validator-on-the-parameter",
+        ),
+        pytest.param(
+            Annotated[_OtherCookies, SkipValidation, Cookie()], id="skip-validation"
+        ),
+        pytest.param(
+            Annotated[_DeferredCookies, Cookie()],
+            id="inherited-deferred",
+            marks=_DEFERRED,
+        ),
+        pytest.param(Annotated[_PathCookies, Cookie()], id="alias-path"),
     ],
 )
 async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
@@ -351,7 +404,16 @@ async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
     assert _get(client, "/me")[1] == "HIT"
 
 
-@pytest.mark.parametrize("model", [_OtherCookies, _CheckedCookies])
+@pytest.mark.parametrize(
+    "model",
+    [
+        _OtherCookies,
+        _CheckedCookies,
+        pytest.param(_PlainDeferredCookies, marks=_DEFERRED),
+        _RecursiveCookies,
+        _OtherCookies | None,
+    ],
+)
 async def test_a_cookie_a_plain_model_cannot_read_does_not_count(model: Any) -> None:
     app = FastAPI()
 
@@ -359,6 +421,7 @@ async def test_a_cookie_a_plain_model_cannot_read_does_not_count(model: Any) -> 
         return repr(cookies)
 
     me.__annotations__["cookies"] = Annotated[model, Cookie()]
+    me.__defaults__ = (_OtherCookies(),)
     app.get("/me")(cache(ttl=60, debug_header=True)(me))
 
     client = TestClient(app)
