@@ -161,7 +161,8 @@ def cache(
             ``build_cache_key(request, component)``. Must be a sync callable
             returning a ``str``: an ``async def`` function, an object with an
             ``async def __call__`` or a ``functools.partial`` of either is
-            rejected when the decorator is applied, and a builder that
+            rejected when the decorator is applied, as is a fastapi-cache2 key
+            builder (``func, namespace, request, ...``), and a builder that
             returns anything but a ``str`` fails the request with
             ``CacheXError`` (``fail_open`` does not apply; it covers backend
             errors only).

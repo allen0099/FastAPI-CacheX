@@ -86,6 +86,25 @@ def test_a_hit_says_vary_cookie_like_the_miss_did() -> None:
     assert (not_modified.status_code, not_modified.headers["Vary"]) == (304, "Cookie")
 
 
+def test_vary_is_one_line_with_the_names_of_the_route() -> None:
+    """Starlette before 1.9 drops all but the first when it adds a name (#660)."""
+    app = FastAPI()
+    app.add_middleware(SessionMiddleware, secret_key="test")
+
+    @app.get("/")
+    @cache(ttl=60, vary=["Accept-Language"], debug_header=True)
+    async def greeting(request: Request) -> str:
+        return f"hello {request.session.get('name', 'guest')}"
+
+    client = TestClient(app)
+    client.get("/")
+    hit = client.get("/")
+
+    assert hit.headers["X-Cache"] == "HIT"
+    (vary,) = hit.headers.get_list("vary")
+    assert "Accept-Language" in vary.split(", ")
+
+
 def test_a_session_left_alone_is_stored_as_before() -> None:
     client = TestClient(_session_app())
 

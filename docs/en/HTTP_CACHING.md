@@ -1014,7 +1014,8 @@ async def forget_tenant(tenant_id: str) -> None:
 Everyone in a tenant shares the entry, so the response must not depend on the
 user, nor on what the user may see. Take the tenant from something verified: a
 header the client chooses lets it read another tenant's entry. A `key_prefix`
-does not separate tenants, as a backend has only one.
+does not separate tenants, as a backend has only one. If the tenant comes from
+a header, add it to `vary` too, so that a CDN or browser keeps them apart.
 
 ### Varying on request headers
 
@@ -1353,7 +1354,8 @@ The key builder must be a sync function that returns a `str`; it is called
 without being awaited. An `async def` function, an object with an
 `async def __call__`, or a `functools.partial` of either is rejected with
 `CacheXError` when `@cache` is applied, and by `invalidate()` before it touches
-the backend. A builder that still returns something other than a `str` (for
+the backend; so is a [fastapi-cache2](MIGRATING_FROM_FASTAPI_CACHE2.md) key
+builder (`func, namespace, request, ...`). A builder that still returns something other than a `str` (for
 example a sync wrapper that returns a coroutine) raises `CacheXError` on the
 request. `fail_open` does not cover this: it is a mistake in the route, not a
 backend failure. Read anything async (a user from the database, say) in a

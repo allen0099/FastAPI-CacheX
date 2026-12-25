@@ -164,7 +164,7 @@ def _validate_key_builder(builder: Callable[..., object]) -> None:
     try:
         signature.bind(None)
         # The one in fastapi-cache2's README has a default for all but `func`:
-        # it would take the request for that, and give every query one key.
+        # it would take the request for that, and get None as its `request`.
         if {"namespace", "request"} <= {*[*signature.parameters][1:]}:
             raise TypeError  # noqa: TRY301 - reported below
     except TypeError as e:

@@ -105,8 +105,8 @@ def test_a_304_repeats_every_vary_line(options: dict[str, object]) -> None:
     [{}, {"no_cache": True}, {"private": True}],
     ids=["stored-entry", "no-cache", "private"],
 )
-def test_vary_names_are_added_after_every_line(options: dict[str, object]) -> None:
-    """``vary=`` adds its names on a new line instead of rewriting the first."""
+def test_vary_names_join_those_of_every_line(options: dict[str, object]) -> None:
+    """``vary=`` keeps the names of every line, not only of the first."""
     client = _vary_app(vary=["X-Tenant"], **options)
 
     miss = client.get("/v")
@@ -115,7 +115,7 @@ def test_vary_names_are_added_after_every_line(options: dict[str, object]) -> No
 
     assert not_modified.status_code == 304
     for response in (miss, hit, not_modified):
-        assert response.headers.get_list("vary") == ["Accept", "Origin", "X-Tenant"]
+        assert response.headers.get_list("vary") == ["Accept, Origin, X-Tenant"]
 
 
 async def test_a_hit_sets_its_own_framing_and_validators() -> None:
@@ -212,9 +212,9 @@ def test_cache_entry_rejects_a_non_str_value() -> None:
         CacheEntry("f", b"x", headers=[("x-a", 1)])  # type: ignore[arg-type]
 
 
-def test_add_vary_adds_no_line_when_every_name_is_there() -> None:
+def test_add_vary_repeats_no_name() -> None:
     headers = MutableHeaders(raw=[(b"vary", b"Accept"), (b"vary", b"Origin")])
 
     add_vary(headers, ["origin", "ACCEPT"])
 
-    assert headers.getlist("vary") == ["Accept", "Origin"]
+    assert headers.getlist("vary") == ["Accept, Origin"]

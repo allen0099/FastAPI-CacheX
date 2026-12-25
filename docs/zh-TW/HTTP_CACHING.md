@@ -502,7 +502,7 @@ async def forget_tenant(tenant_id: str) -> None:
     await invalidate_tags(f"tenant:{tenant_id}")
 ```
 
-同一個租戶的所有人共用這個項目，因此回應不能因使用者或使用者的檢視權限而異。租戶必須來自驗證過的來源：若取自用戶端能自行決定的標頭，用戶端就能讀到其他租戶的項目。`key_prefix` 無法用來區分租戶，因為一個後端只有一個前綴。
+同一個租戶的所有人共用這個項目，因此回應不能因使用者或使用者的檢視權限而異。租戶必須來自驗證過的來源：若取自用戶端能自行決定的標頭，用戶端就能讀到其他租戶的項目。`key_prefix` 無法用來區分租戶，因為一個後端只有一個前綴。租戶若來自標頭，也請把該標頭加入 `vary`，CDN 或瀏覽器才會分開保存。
 
 ### 依請求標頭區分 {#varying-on-request-headers}
 
@@ -691,7 +691,7 @@ async def my_dashboard(user: CurrentUser):
 
 key builder 只在 `@cache` 讀取或寫入後端時執行，因此 `no_store=True`、`private=True`、沒有 `ttl` 的路由，以及繞過後端的[帶有憑證的請求](#requests-with-credentials)，都不會呼叫它。0.3.8 之前它仍會被呼叫，但只用於除錯日誌。請讓它不帶副作用。
 
-key builder 必須是回傳 `str` 的同步函式，呼叫時不會被 await。`async def` 函式、具有 `async def __call__` 的物件，或包裝上述兩者的 `functools.partial`，都會在套用 `@cache` 時以 `CacheXError` 拒絕；`invalidate()` 也會在存取後端之前拒絕它們。仍然回傳非 `str` 的 builder（例如回傳協程的同步包裝函式）會在請求時拋出 `CacheXError`。`fail_open` 不涵蓋這種情況：這是路由的錯誤，不是後端故障。需要非同步讀取的資料（例如從資料庫取得使用者），請在依賴項或中介軟體中讀取，放到 `request.state` 供 builder 使用。
+key builder 必須是回傳 `str` 的同步函式，呼叫時不會被 await。`async def` 函式、具有 `async def __call__` 的物件，或包裝上述兩者的 `functools.partial`，都會在套用 `@cache` 時以 `CacheXError` 拒絕；`invalidate()` 也會在存取後端之前拒絕它們；[fastapi-cache2](MIGRATING_FROM_FASTAPI_CACHE2.md) 的 key builder（`func, namespace, request, ...`）也一樣。仍然回傳非 `str` 的 builder（例如回傳協程的同步包裝函式）會在請求時拋出 `CacheXError`。`fail_open` 不涵蓋這種情況：這是路由的錯誤，不是後端故障。需要非同步讀取的資料（例如從資料庫取得使用者），請在依賴項或中介軟體中讀取，放到 `request.state` 供 builder 使用。
 
 ## 清除快取 {#clearing-the-cache}
 
