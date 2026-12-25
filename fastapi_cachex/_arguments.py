@@ -84,8 +84,9 @@ _UNKEYED_CALLER_WARNING = (
     "and the route sets cache_authorized=True, but the cache key does not "
     "identify the caller, so the response is not cached (it would be served "
     "to the next caller) and is sent with Cache-Control: private. Put the "
-    "verified caller's identity into the key with a key_builder, or list the "
-    "header that carries it in vary. To share one entry between all callers "
+    "verified caller's identity (for a session, the user ID it holds) into the "
+    "key with a key_builder, or, if a header carries it, list that header in "
+    "vary. To share one entry between all callers "
     "on purpose, pass key_builder=default_key_builder, or set public=True. "
     "Logged once per route and credential; each bypass is logged at DEBUG."
 )

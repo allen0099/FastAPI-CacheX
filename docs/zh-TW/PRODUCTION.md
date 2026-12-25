@@ -15,6 +15,7 @@ FastAPI-CacheX 應用程式承接真實流量之前要確認的事項。每一�
 
 - [ ] **清楚哪些路由是每個使用者各自的。** 帶有 `Authorization`、Session、API key，或路由的依賴項會讀取之 cookie 的請求，會繞過後端。`public=True` 讓所有呼叫者共用同一個項目，因此只在回應對每個人都相同時使用。`cache_authorized=True` 只有在快取鍵能區分呼叫者時才有作用：加入使用者的 `key_builder`，或對 `Authorization`、`X-API-Key` 等憑證標頭設定 `vary`（[帶有憑證的請求](HTTP_CACHING.md#requests-with-credentials)、[需驗證身分的端點](HTTP_CACHING.md#authenticated-endpoints)）。
 - [ ] **對憑證標頭設定 `vary` 時，請設定密鑰。** 此時快取鍵中有該憑證的雜湊值，能讀取鍵的人可以拿猜測值逐一比對。在每個行程以 `set_vary_secret()` 或 `FASTAPI_CACHEX_VARY_SECRET` 設定相同的密鑰即可避免（[以密鑰計算摘要](HTTP_CACHING.md#vary-secret)）。
+- [ ] **一個主機服務多個租戶時，把租戶放進快取鍵**（[多個租戶](HTTP_CACHING.md#tenants)）。
 - [ ] **對回應所依賴的每個標頭設定 `vary`**，例如 `Accept-Language`；沒有設定時，第一個版本會送給所有人（[依請求標頭區分](HTTP_CACHING.md#varying-on-request-headers)）。快取鍵遺漏 `Header()` 參數、本文或已驗證的 `request.user` 時，會有一則 `WARNING` 指出（[不在鍵中的輸入](HTTP_CACHING.md#unkeyed-inputs)）。
 - [ ] **不要開啟 `debug_header`。** `X-Cache-Reason` 會讓客戶端知道它的請求帶有 Session，或後端發生錯誤（[分辨命中與未命中](HTTP_CACHING.md#telling-a-hit-from-a-miss)）。
 - [ ] **保護監控路由。** `add_routes()` 本身沒有驗證；請傳入會檢查管理者身分的 `dependencies=[Depends(...)]`，也不要輪詢這些路由：每次請求都會把整個快取載入記憶體（[監控路由](HTTP_CACHING.md#monitoring-routes)）。
@@ -22,6 +23,7 @@ FastAPI-CacheX 應用程式承接真實流量之前要確認的事項。每一�
 ## 負載與中斷 {#load-and-outages}
 
 - [ ] **限制快取的容量。** 快取路由的每個不同查詢字串都會有自己的項目，用戶端因此能任意撐大快取。請設定 `MemoryBackend(max_entries=...)`，或 Redis 的 `maxmemory` 與會淘汰的策略；Memcached 受記憶體上限限制（[用戶端變換的查詢字串](HTTP_CACHING.md#varying-query-strings)）。
+- [ ] **只接受你自己的主機名稱。** 主機是快取鍵的一部分，用戶端捏造 `Host` 標頭就能讓快取塞滿沒有其他人會請求的項目。請讓反向代理拒絕未知的主機，或加上 `TrustedHostMiddleware`（[快取鍵](HTTP_CACHING.md#cache-keys)）。
 - [ ] **合併昂貴路由的未命中。** `coalesce=True` 讓同時發生的未命中在每個 worker 中每個鍵只執行一次 handler，後端中斷時也是如此；`coalesce="distributed"` 則是跨 worker 只執行一次（[同時發生的未命中](HTTP_CACHING.md#concurrent-misses)）。對許多項目共用的 tag 尤其重要：它被失效時，以及[版本設定的 30 天後](APP_CACHE.md#group-invalidation-on-memcached)，這些項目會同時變成未命中。
 - [ ] **決定 handler 失敗或變慢時路由要怎麼回應。** `serve_stale` 會繼續以過期的項目回應（[提供過期的回應](HTTP_CACHING.md#serving-stale-responses)）。
 - [ ] **選擇 `fail_open`。** 預設情況下，`@cache` 中的後端錯誤會被記錄，請求不經快取照常執行；`fail_open=False` 則讓它成為錯誤（[後端發生錯誤時](HTTP_CACHING.md#when-the-backend-fails)）。

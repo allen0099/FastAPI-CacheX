@@ -147,9 +147,8 @@ def _validate_key_builder(builder: Callable[..., object]) -> None:
 
     Raises:
         CacheXError: If calling ``builder`` would return a coroutine, or it
-            cannot be called with the request alone (a fastapi-cache2 key
-            builder, ``(func, namespace, request, ...)``, failed on every
-            request instead, #581).
+            cannot be called with the request alone or is a fastapi-cache2
+            key builder, ``(func, namespace, request, ...)`` (#581, #660).
     """
     target = builder
     while isinstance(target, partial):
@@ -164,13 +163,16 @@ def _validate_key_builder(builder: Callable[..., object]) -> None:
         return
     try:
         signature.bind(None)
+        # The one in fastapi-cache2's README has a default for all but `func`:
+        # it would take the request for that, and get None as its `request`.
+        if {"namespace", "request"} <= {*[*signature.parameters][1:]}:
+            raise TypeError  # noqa: TRY301 - reported below
     except TypeError as e:
         msg = (
             f"key_builder must take the request as its only argument, "
-            f"key_builder(request) -> str, and one with the signature "
-            f"{signature} cannot be called with one argument. A "
-            "fastapi-cache2 key builder (func, namespace, request, ...) needs "
-            "rewriting; see the fastapi-cache2 migration guide."
+            f"key_builder(request) -> str, not {signature}. A fastapi-cache2 "
+            "key builder (func, namespace, request, ...) needs rewriting; see "
+            "the fastapi-cache2 migration guide."
         )
         raise CacheXError(msg) from e
 

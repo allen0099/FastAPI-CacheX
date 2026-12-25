@@ -300,7 +300,7 @@ async def items() -> list[str]: ...
 在鍵無法辨識呼叫者的 `cache_authorized=True` 路由上，訊息會改為說明這一點：
 
 ```text
-@cache bypassed the shared backend for route '/me': the request carried an Authorization header and the route sets cache_authorized=True, but the cache key does not identify the caller, so the response is not cached (it would be served to the next caller) and is sent with Cache-Control: private. Put the verified caller's identity into the key with a key_builder, or list the header that carries it in vary. To share one entry between all callers on purpose, pass key_builder=default_key_builder, or set public=True. Logged once per route and credential; each bypass is logged at DEBUG.
+@cache bypassed the shared backend for route '/me': the request carried an Authorization header and the route sets cache_authorized=True, but the cache key does not identify the caller, so the response is not cached (it would be served to the next caller) and is sent with Cache-Control: private. Put the verified caller's identity (for a session, the user ID it holds) into the key with a key_builder, or, if a header carries it, list that header in vary. To share one entry between all callers on purpose, pass key_builder=default_key_builder, or set public=True. Logged once per route and credential; each bypass is logged at DEBUG.
 ```
 
 這個警告在行程的生命週期內，每個路由與憑證種類只記錄一次（因此每個 worker 一次），而且絕不包含標頭值或權杖。每次繞過仍會以 `DEBUG` 等級記錄。若繞過正是你要的，請在路由上設定 `private=True`，它會繞過後端而不發出警告；或是提高 logger 的等級：
@@ -478,6 +478,40 @@ Redis 與 Memcached 後端還會在每個鍵前面加上自己的前綴（預設
 
 回傳自行組成、而非由 `build_cache_key()`（或 `CacheKey`）建立之鍵的 `key_builder`，仍可以快取、以 `invalidate()` 使項目失效，也能以 `clear_pattern()` 清除。但這種鍵沒有 `http:v3` 格式標籤，因此 `clear_path()` 找不到它，監控路由也會略過它。
 
+### 多個租戶 {#tenants}
+
+各自有主機名稱的租戶（`acme.example.com`）本來就有各自的項目，因為主機是快取鍵的一部分。如果租戶來自別處，例如權杖的 claim 或標頭，請把它放進快取鍵，並以它標記項目，這樣就能只讓單一租戶的項目失效：
+
+```python
+from fastapi import FastAPI, Request
+
+from fastapi_cachex import build_cache_key, cache, invalidate_tags
+
+app = FastAPI()
+
+
+def per_tenant_key(request: Request) -> str:
+    # 由你的身分驗證 middleware 依驗證過的權杖設定。
+    return build_cache_key(request, request.state.tenant_id)
+
+
+@app.get("/products")
+@cache(
+    ttl=300,
+    key_builder=per_tenant_key,
+    cache_authorized=True,
+    tags=lambda request: [f"tenant:{request.state.tenant_id}"],
+)
+async def list_products(request: Request):
+    return await load_products(request.state.tenant_id)
+
+
+async def forget_tenant(tenant_id: str) -> None:
+    await invalidate_tags(f"tenant:{tenant_id}")
+```
+
+同一個租戶的所有人共用這個項目，因此回應不能因使用者或使用者的檢視權限而異。租戶必須來自驗證過的來源：若取自用戶端能自行決定的標頭，用戶端就能讀到其他租戶的項目。`key_prefix` 無法用來區分租戶，因為一個後端只有一個前綴。租戶若來自標頭，也請把該標頭加入 `vary`，CDN 或瀏覽器才會分開保存。
+
 ### 依請求標頭區分 {#varying-on-request-headers}
 
 快取鍵不包含任何請求標頭，因此回應內容取決於 `Accept-Language` 等標頭的路由，會把第一個快取下來的語言提供給所有人。請把這類標頭列在 `vary` 中：
@@ -648,7 +682,7 @@ async def my_dashboard(user: CurrentUser):
     return build_dashboard(user)
 ```
 
-依使用者區分的項目只存在於你的後端。應用程式前方的共用快取（CDN、反向代理）只看得到 URL，因此即使設定了 `cache_authorized`，對帶有 `Authorization` 或 Session 資料的請求的每個回應仍帶有 `private`。若身分來自 `@cache` 看不到的 Cookie（由你的中介軟體直接讀取），沒有任何條件會把請求標記為帶有憑證，裝飾器的標頭會原樣送出：請設定 `private=True`（做法 1），或在共用快取可能儲存它時自行送出 `Vary: Cookie`。
+依使用者區分的項目只存在於你的後端。應用程式前方的共用快取（CDN、反向代理）只看得到 URL，因此即使設定了 `cache_authorized`，對帶有 `Authorization` 或 Session 資料的請求的每個回應仍帶有 `private`。若身分來自 `@cache` 看不到的 Cookie（由你的中介軟體直接讀取），沒有任何條件會把請求標記為帶有憑證，裝飾器的標頭會原樣送出：請設定 `private=True`（做法 1），或在共用快取可能儲存它時自行送出 `Vary: Cookie`。讀取 Session 的路由也一樣：Starlette 的 `SessionMiddleware` 只在 Session 被讀取過時才加上這個標頭，而命中時不會讀取。請在你自己的中介軟體中加上它：使用預設的快取鍵時，由 handler 設定這個標頭的回應不會被儲存。
 
 > [!CAUTION]
 > key builder 決定了誰能看到誰的資料，因此它讀取的身分必須來自已經驗證過的來源：已檢查權杖中的 claim、你的依賴項解析出的使用者，或驗證中介軟體寫入 `request.state` 的值。
@@ -665,7 +699,7 @@ async def my_dashboard(user: CurrentUser):
 
 key builder 只在 `@cache` 讀取或寫入後端時執行，因此 `no_store=True`、`private=True`、沒有 `ttl` 的路由，以及繞過後端的[帶有憑證的請求](#requests-with-credentials)，都不會呼叫它。0.3.8 之前它仍會被呼叫，但只用於除錯日誌。請讓它不帶副作用。
 
-key builder 必須是回傳 `str` 的同步函式，呼叫時不會被 await。`async def` 函式、具有 `async def __call__` 的物件，或包裝上述兩者的 `functools.partial`，都會在套用 `@cache` 時以 `CacheXError` 拒絕；`invalidate()` 也會在存取後端之前拒絕它們。仍然回傳非 `str` 的 builder（例如回傳協程的同步包裝函式）會在請求時拋出 `CacheXError`。`fail_open` 不涵蓋這種情況：這是路由的錯誤，不是後端故障。需要非同步讀取的資料（例如從資料庫取得使用者），請在依賴項或中介軟體中讀取，放到 `request.state` 供 builder 使用。
+key builder 必須是回傳 `str` 的同步函式，呼叫時不會被 await。`async def` 函式、具有 `async def __call__` 的物件，或包裝上述兩者的 `functools.partial`，都會在套用 `@cache` 時以 `CacheXError` 拒絕；`invalidate()` 也會在存取後端之前拒絕它們；[fastapi-cache2](MIGRATING_FROM_FASTAPI_CACHE2.md) 的 key builder（`func, namespace, request, ...`）也一樣。仍然回傳非 `str` 的 builder（例如回傳協程的同步包裝函式）會在請求時拋出 `CacheXError`。`fail_open` 不涵蓋這種情況：這是路由的錯誤，不是後端故障。需要非同步讀取的資料（例如從資料庫取得使用者），請在依賴項或中介軟體中讀取，放到 `request.state` 供 builder 使用。
 
 ## 清除快取 {#clearing-the-cache}
 

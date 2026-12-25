@@ -1539,7 +1539,10 @@ async def test_memcached_set_many_sends_one_acknowledged_batch(
     )
 
 
-async def test_memcached_set_many_sends_a_long_ttl_as_a_timestamp() -> None:
+async def test_memcached_set_many_sends_a_long_ttl_as_a_timestamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("fastapi_cachex.backends.memcached.time.time", lambda: 1.8e9)
     backend = stubbed_backend()
 
     await backend.set_many({"a": _ENTRY}, ttl=60 * 24 * 60 * 60)

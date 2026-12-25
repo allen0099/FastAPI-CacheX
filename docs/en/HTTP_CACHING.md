@@ -652,7 +652,7 @@ On a `cache_authorized=True` route whose key does not identify the caller, the
 message says so instead:
 
 ```text
-@cache bypassed the shared backend for route '/me': the request carried an Authorization header and the route sets cache_authorized=True, but the cache key does not identify the caller, so the response is not cached (it would be served to the next caller) and is sent with Cache-Control: private. Put the verified caller's identity into the key with a key_builder, or list the header that carries it in vary. To share one entry between all callers on purpose, pass key_builder=default_key_builder, or set public=True. Logged once per route and credential; each bypass is logged at DEBUG.
+@cache bypassed the shared backend for route '/me': the request carried an Authorization header and the route sets cache_authorized=True, but the cache key does not identify the caller, so the response is not cached (it would be served to the next caller) and is sent with Cache-Control: private. Put the verified caller's identity (for a session, the user ID it holds) into the key with a key_builder, or, if a header carries it, list that header in vary. To share one entry between all callers on purpose, pass key_builder=default_key_builder, or set public=True. Logged once per route and credential; each bypass is logged at DEBUG.
 ```
 
 The warning is logged once per route and credential kind for the life of the
@@ -1002,6 +1002,47 @@ A `key_builder` that returns a key of its own making, not built by
 `invalidate()` and clears with `clear_pattern()`. But the key has no `http:v3`
 tag, so `clear_path()` does not find it and the monitoring routes skip it.
 
+### Several tenants {#tenants}
+
+Tenants with a host of their own (`acme.example.com`) already have separate
+entries, as the host is part of the key. If the tenant comes from elsewhere, a
+token claim or a header, put it into the key, and tag the entries with it so
+that one tenant's can be invalidated alone:
+
+```python
+from fastapi import FastAPI, Request
+
+from fastapi_cachex import build_cache_key, cache, invalidate_tags
+
+app = FastAPI()
+
+
+def per_tenant_key(request: Request) -> str:
+    # Set by your authentication middleware from a verified token.
+    return build_cache_key(request, request.state.tenant_id)
+
+
+@app.get("/products")
+@cache(
+    ttl=300,
+    key_builder=per_tenant_key,
+    cache_authorized=True,
+    tags=lambda request: [f"tenant:{request.state.tenant_id}"],
+)
+async def list_products(request: Request):
+    return await load_products(request.state.tenant_id)
+
+
+async def forget_tenant(tenant_id: str) -> None:
+    await invalidate_tags(f"tenant:{tenant_id}")
+```
+
+Everyone in a tenant shares the entry, so the response must not depend on the
+user, nor on what the user may see. Take the tenant from something verified: a
+header the client chooses lets it read another tenant's entry. A `key_prefix`
+does not separate tenants, as a backend has only one. If the tenant comes from
+a header, add it to `vary` too, so that a CDN or browser keeps them apart.
+
 ### Varying on request headers
 
 The key includes no request header, so a route whose response depends on, say,
@@ -1306,7 +1347,11 @@ app (CDN, reverse proxy) sees only the URL, so every response to a request with
 When identity comes from a cookie `@cache` cannot see (one your middleware
 reads directly), nothing marks the request as credentialed and the decorator's
 header goes out unchanged: set `private=True` (option 1), or send
-`Vary: Cookie` yourself if a shared cache may store it.
+`Vary: Cookie` yourself if a shared cache may store it. The same
+goes for a route that reads the session: Starlette's `SessionMiddleware` adds
+the header only if the session was read, which a hit does not do. Add it in a
+middleware of your own: with the default key, a response whose handler sets
+it is not stored.
 
 > [!CAUTION]
 > The key builder decides who sees whose data, so the identity it reads must
@@ -1339,7 +1384,8 @@ The key builder must be a sync function that returns a `str`; it is called
 without being awaited. An `async def` function, an object with an
 `async def __call__`, or a `functools.partial` of either is rejected with
 `CacheXError` when `@cache` is applied, and by `invalidate()` before it touches
-the backend. A builder that still returns something other than a `str` (for
+the backend; so is a [fastapi-cache2](MIGRATING_FROM_FASTAPI_CACHE2.md) key
+builder (`func, namespace, request, ...`). A builder that still returns something other than a `str` (for
 example a sync wrapper that returns a coroutine) raises `CacheXError` on the
 request. `fail_open` does not cover this: it is a mistake in the route, not a
 backend failure. Read anything async (a user from the database, say) in a

@@ -120,7 +120,7 @@ Do not set the variable in production: every request then runs its handler.
 
 ## Asserting that something was cached {#asserting}
 
-`debug_header=True` makes `@cache` say how each GET or HEAD request was answered, in an `X-Cache` header: `HIT` (served from the stored entry), `MISS` (the handler ran and the backend was consulted) or `BYPASS` (the backend was neither read nor written). That is a steadier thing to assert than a call counter in the handler. Leave it off in production unless you want clients to see it; a test can turn it on through a setting.
+`debug_header=True` makes `@cache` say how each GET or HEAD request was answered, in an `X-Cache` header: `HIT` (served from the stored entry), `MISS` (the handler ran and the backend was consulted) or `BYPASS` (the backend was neither read nor written). That is a steadier thing to assert than a call counter in the handler. Leave it off in production unless you want clients to see it; a test can turn it on through a setting. Without it, look for `Age`: a response served from the cache has that header, and one the handler just made does not.
 
 To test expiry, do not sleep through a TTL. Remove the entry and assert that the next request is a `MISS`. The backend methods are coroutines, so a sync test runs them with `asyncio.run`:
 
