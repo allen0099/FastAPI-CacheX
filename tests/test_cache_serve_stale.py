@@ -12,8 +12,10 @@ import time
 from collections.abc import Iterator
 from typing import Annotated
 from typing import Any
+from typing import cast
 
 import pytest
+from fastapi import APIRouter
 from fastapi import BackgroundTasks
 from fastapi import Depends
 from fastapi import FastAPI
@@ -487,7 +489,42 @@ def test_a_failing_handler_warns_once_a_minute_per_route(
     assert ["'/item/0'" in warnings[0], "'/other'" in warnings[1]] == [True, True]
     assert len(warnings) == 2
     # Keyed by the template: requested paths would grow it without a bound.
-    assert {route for _, route in _failure_log} == {"/item/{n}", "/other"}
+    sources = [cast("tuple[object, str]", source) for _, source in _failure_log]
+    assert {path for _, path in sources} == {"/item/{n}", "/other"}
+
+
+def test_a_failing_route_does_not_hide_one_with_the_same_path_in_another_router(
+    clock: _Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The matched route only knows its own part of the path (#659)."""
+    app = FastAPI()
+    failing: list[bool] = []
+
+    def router() -> APIRouter:
+        router = APIRouter()
+
+        @router.get("/{n}")
+        @cache(ttl=TTL, stale="error", stale_ttl=STALE_TTL, serve_stale=True)
+        async def item(n: int) -> int:
+            if failing:
+                raise RuntimeError
+            return n
+
+        return router
+
+    app.include_router(router(), prefix="/users")
+    app.include_router(router(), prefix="/orders")
+    client = TestClient(app)
+    for path in ("/users/1", "/orders/1"):
+        client.get(path)
+    clock.now += TTL + 1
+    failing.append(True)
+
+    with caplog.at_level(logging.WARNING, logger="fastapi_cachex.cache"):
+        for path in ("/users/1", "/orders/1"):
+            assert client.get(path).status_code == 200
+
+    assert [r.args[2] for r in caplog.records if r.args] == ["/users/1", "/orders/1"]  # type: ignore[index]
 
 
 class _DomainNotFoundError(Exception):

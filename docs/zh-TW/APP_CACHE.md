@@ -127,7 +127,7 @@ async def import_users():
 - 失效的值不會被刪除，而是隨 TTL 消失，所以請為帶有 tag 的值設定 TTL。
 - 使用 `get_or_set()` 與 `@cached` 時，版本是在計算值之前讀取的，所以若資料在計算期間改變，算出來的值在失效之後不會被提供。
 - 版本從設定起保留 30 天，所以「每個使用者一個」或「每筆資料一個」的 tag 不會永久留下鍵。版本到期後，以該 tag 寫入的值會視為未命中，下一次寫入會開始新的版本：帶有 tag 的值最多存活 30 天，不論它自己的 TTL 多長。
-- 寫入值不會延長版本的壽命，因此常用的 tag 底下的所有值，會在版本設定的 30 天後同時變成未命中。此時 cache stampede 保護（預設開啟）與 `@cache` 路由的 [`coalesce`](HTTP_CACHING.md#concurrent-misses) 會讓每個鍵只計算一次。`stale_ttl` 與 `serve_stale` 幫不上忙：tag 沒有版本的值絕不會被提供，當作過期值也不會。若要自己選擇時間點，請在離峰時段對該 tag 呼叫 `invalidate_tags()`，間隔短於 30 天：它會設定新的版本，再保留 30 天。範圍較小的 tag（用 `user:42` 而不是 `users`）也能分散未命中，因為每個 tag 有自己的版本。
+- 寫入值不會延長版本的壽命，因此常用的 tag 底下的所有值，會在版本設定的 30 天後同時變成未命中。此時 cache stampede 保護（預設開啟）與 `@cache` 路由的 [`coalesce`](HTTP_CACHING.md#concurrent-misses) 會讓每個鍵只計算一次（`coalesce=True` 是每個 worker 各一次，`coalesce="distributed"` 則是所有 worker 合計一次）。`stale_ttl` 與 `serve_stale` 幫不上忙：tag 沒有版本的值絕不會被提供，當作過期值也不會。若要自己選擇時間點，請在離峰時段對該 tag 呼叫 `invalidate_tags()`，間隔短於 30 天：它會設定新的版本，再保留 30 天。範圍較小的 tag（用 `user:42` 而不是 `users`）也能分散未命中，因為每個 tag 有自己的版本。
 - 版本提早遺失時也一樣（Memcached 在記憶體不足時淘汰項目、`flush_all`、重新啟動，或設了 `max_entries` 的 `MemoryBackend`：`tag:` 鍵也算項目，可能被淘汰）。版本遺失只會多一次未命中，不會提供已失效的值。
 - 0.6.1 之前的版本不認得 tag，會持續提供帶有 tag 的值直到 TTL 到期。請先把所有 worker 都升級，再依賴 `invalidate_tags()`。
 

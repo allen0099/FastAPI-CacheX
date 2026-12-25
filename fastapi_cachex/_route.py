@@ -173,16 +173,6 @@ def _log_backend_failure(
     _emit("error", "http", cache_key, route=_route_template(request))
 
 
-def _route_path(request: Request) -> str | None:
-    """The route's own path template, to throttle a warning about its handler.
-
-    Not ``_route_template()``: that one can hold a value from the requested
-    path, such as the ``007`` of a mount path's ``{n:int}``.
-    """
-    path = getattr(request.scope.get("route"), "path", None)
-    return path if isinstance(path, str) else None
-
-
 def _route_template(request: Request) -> str | None:
     """The path template of the route answering ``request``, if it has one.
 
@@ -674,6 +664,17 @@ class _Route:
             for name, normaliser in self.vary_names.items()
         )
 
+    def _source(self, request: Request) -> tuple["_Route", str | None]:
+        """What a throttled warning about the handler is counted under (#659).
+
+        The path alone is not enough: under ``include_router(prefix=...)`` it
+        is the route's own part, so ``/users/{id}`` and ``/orders/{id}`` have
+        the same one. Not ``_route_template()``, which can hold a value from
+        the requested path, such as the ``007`` of a mount path's ``{n:int}``.
+        """
+        path = getattr(request.scope.get("route"), "path", None)
+        return self, path if isinstance(path, str) else None
+
     @property
     def skips_backend(self) -> bool:
         """Whether no request to this route reads or writes the backend.
@@ -1131,7 +1132,7 @@ class _Route:
                 type(e).__name__,
                 error_text(e),
                 call.request.url.path,
-                route=_route_path(call.request),
+                source=self._source(call.request),
             )
         finally:
             _release_refresh(backend, cache_key)
@@ -1172,7 +1173,7 @@ class _Route:
                 "Refresh not stored (%s); the stale entry stays; path=%r",
                 reason,
                 call.request.url.path,
-                route=_route_path(call.request),
+                source=self._source(call.request),
             )
         if response.background is not None:
             # The handler's own task: nothing sends this response to run it.
@@ -1213,7 +1214,7 @@ class _Route:
                 type(e).__name__,
                 error_text(e),
                 call.request.url.path,
-                route=_route_path(call.request),
+                source=self._source(call.request),
             )
             return None
         if fallback is not None and rendered[0].status_code >= _SERVER_ERROR:
@@ -1222,7 +1223,7 @@ class _Route:
                 "Handler answered %s; serving the stale entry; path=%r",
                 rendered[0].status_code,
                 call.request.url.path,
-                route=_route_path(call.request),
+                source=self._source(call.request),
             )
             return None
         return rendered
@@ -1341,7 +1342,7 @@ class _Route:
                         "too; path=%r",
                         _LOCK_WAIT_MAX,
                         call.request.url.path,
-                        route=_route_path(call.request),
+                        source=self._source(call.request),
                     )
                     break
                 waited = True

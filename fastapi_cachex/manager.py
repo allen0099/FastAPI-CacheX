@@ -980,6 +980,9 @@ class CacheManager:
                 type(e).__name__,
                 error_text(e),
                 log_ref(key),
+                # The factory is a wrapper by now, so tell upstreams apart by
+                # how they fail.
+                source=type(e).__qualname__,
             )
             return stale
         finally:

@@ -262,7 +262,8 @@ How it works, and what follows from it:
 - Storing a value does not renew the version, so every value of a busy tag is a
   miss at the same moment, 30 days after the version was set. Stampede
   protection (on by default) and [`coalesce`](HTTP_CACHING.md#concurrent-misses)
-  on `@cache` routes then compute each key once. `stale_ttl` and `serve_stale`
+  on `@cache` routes then compute each key once (`coalesce=True` once in each
+  worker, `coalesce="distributed"` once across workers). `stale_ttl` and `serve_stale`
   do not help: a value whose tag has no version is never served, not even
   stale. To choose the moment, call `invalidate_tags()` for the tag yourself
   at a quiet time, less than 30 days apart: it sets a new version, which lasts

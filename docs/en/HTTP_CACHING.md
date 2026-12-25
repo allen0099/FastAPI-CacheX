@@ -735,8 +735,10 @@ logged every time, some with a traceback.
 - On `fastapi_cachex.cache`, once a minute for each route: a handler that failed or
   answered 5xx while a [stale entry](#serving-stale-responses) was served, a
   refresh that failed or was not stored, and a wait for another worker that
-  took too long.
-- On `fastapi_cachex.manager`: a stale value whose refresh failed, a stampede
+  took too long. Once a minute for the process: a lock of
+  [`coalesce="distributed"`](#concurrent-misses) that could not be released.
+- On `fastapi_cachex.manager`: a stale value whose refresh failed (once a minute
+  for each exception type), a stampede
   lock that could not be released, and a `wait_timeout` that ran out.
 - On `fastapi_cachex.lock`: a renewal or a withdrawn claim that failed
   ([Distributed lock](LOCK.md)).

@@ -353,8 +353,8 @@ async def report():
 
 其他在某個東西中斷期間會不斷重複的警告，也遵循上述後端失敗的規則：每個行程每分鐘最多一次，其餘以 `DEBUG` 記錄，並計入下一則警告。0.7.5 之前每次都會記錄，有些還附上 traceback。
 
-- 在 `fastapi_cachex.cache` 上，每個路由各自每分鐘最多一次：handler 失敗或回應 5xx 而改以[過期項目](#serving-stale-responses)回應、更新失敗或更新的回應沒有被儲存，以及等待其他 worker 過久。
-- 在 `fastapi_cachex.manager` 上：過期值更新失敗、cache stampede 保護的鎖無法釋放，以及 `wait_timeout` 用盡。
+- 在 `fastapi_cachex.cache` 上，每個路由各自每分鐘最多一次：handler 失敗或回應 5xx 而改以[過期項目](#serving-stale-responses)回應、更新失敗或更新的回應沒有被儲存，以及等待其他 worker 過久。整個行程合計每分鐘最多一次：[`coalesce="distributed"`](#concurrent-misses) 的鎖無法釋放。
+- 在 `fastapi_cachex.manager` 上：過期值更新失敗（每種例外型別各自每分鐘最多一次）、cache stampede 保護的鎖無法釋放，以及 `wait_timeout` 用盡。
 - 在 `fastapi_cachex.lock` 上：鎖的續約失敗，或撤回佔用失敗（[分散式鎖](LOCK.md)）。
 
 ## 快取鍵 {#cache-keys}

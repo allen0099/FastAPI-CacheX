@@ -8,26 +8,27 @@ log flood (#583, #659).
 
 import logging
 import time
+from collections.abc import Hashable
 
 _FAILURE_LOG_INTERVAL = 60.0
-# (what, route) -> (when it was last logged at WARNING, failures since then).
-# Both parts come from the code, a message and a route's template, never from
-# a requested path, a cache key or a lock name, so this stays small.
-_failure_log: dict[tuple[str, str | None], tuple[float, int]] = {}
+# (what, source) -> (when it was last logged at WARNING, failures since then).
+# Both parts come from the code, never from a requested path, a cache key or a
+# lock name, so this stays small.
+_failure_log: dict[tuple[str, Hashable], tuple[float, int]] = {}
 
 
-def failures_to_report(what: str, route: str | None = None) -> int | None:
+def failures_to_report(what: str, source: Hashable = None) -> int | None:
     """How many failures went unlogged since the last warning about ``what``.
 
     None if that warning is less than an interval old: this failure is then
     counted, and belongs at ``DEBUG``.
     """
     now = time.monotonic()
-    last = _failure_log.get((what, route))
+    last = _failure_log.get((what, source))
     if last is not None and now - last[0] < _FAILURE_LOG_INTERVAL:
-        _failure_log[what, route] = (last[0], last[1] + 1)
+        _failure_log[what, source] = (last[0], last[1] + 1)
         return None
-    _failure_log[what, route] = (now, 0)
+    _failure_log[what, source] = (now, 0)
     return 0 if last is None else last[1]
 
 
@@ -40,17 +41,17 @@ def warn_throttled(
     logger: logging.Logger,
     message: str,
     *args: object,
-    route: str | None = None,
+    source: Hashable = None,
     exc_info: BaseException | None = None,
 ) -> None:
     """``logger.warning(message, *args)``, or ``DEBUG`` if it was just logged.
 
     ``message`` tells the kinds of failure apart, so it must be a constant.
-    ``route`` is a route's path template, for a failure of one route's handler
-    that another route's must not hide. A warning that counts earlier failures
+    ``source`` is what failed, when a failure of one must not hide another's: a
+    decorated handler and its path template, say. A warning that counts earlier failures
     leaves the traceback out: the first one had it.
     """
-    count = failures_to_report(message, route)
+    count = failures_to_report(message, source)
     if count is None:
         logger.debug(message, *args, exc_info=exc_info, stacklevel=2)
         return
