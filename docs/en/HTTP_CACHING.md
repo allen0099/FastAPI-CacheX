@@ -764,7 +764,8 @@ a process that had already imported the package share it), and you cannot
 compute it from a key by hand. Match a warning with the `DEBUG` line of the
 same process. In 0.7.4 and earlier it was a plain SHA-256, the same everywhere (#638).
 The messages of `CacheManager`, `CacheLock` and the Memcached backend use the
-same `key_ref`.
+same `key_ref`. Whatever the message, the `fastapi_cachex.types` logger writes
+the `key_ref` and its key at `DEBUG`.
 
 Pass `fail_open=False` to let the backend error propagate and fail the request
 instead:
@@ -1127,8 +1128,8 @@ http:v3|https|GET|example.com|/me||authorization=hmac-sha256:9c41…(64 hex digi
   generate the secret at startup.
 - **Setting, changing or removing it makes those entries miss once.** The old
   ones are not read any more and stay in the backend, plain digests included,
-  until they expire; `clear_pattern("http:v3|*")` removes them at once, along
-  with every other HTTP entry. While a rolling deploy runs workers with and
+  until they expire; `clear_pattern("http:v3|*")` (not on Memcached) removes
+  them at once, along with every other HTTP entry. While a rolling deploy runs workers with and
   without the new secret, `invalidate()` reaches only the entries of its own
   kind; `clear_path()` (not on Memcached) and [tags](#by-tag) reach both.
 - The secret must be a string of at least 32 bytes. A shorter one raises

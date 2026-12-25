@@ -1,6 +1,7 @@
 """Type definitions and type aliases for FastAPI-CacheX."""
 
 import hmac
+import logging
 import re
 import secrets
 from collections.abc import Callable
@@ -11,6 +12,8 @@ from dataclasses import dataclass
 from fastapi import Request
 
 from fastapi_cachex.exceptions import CacheXError
+
+logger = logging.getLogger(__name__)
 
 # Separates the components of an HTTP cache key. Every client-controlled
 # component is percent-encoded first (see ``escape_key_component``), so a
@@ -73,9 +76,14 @@ def log_ref(value: str) -> str:
     the full value logged at ``DEBUG``. Another process, or this one after a
     restart, gives another: the digest is an HMAC under a random key, since a
     plain hash of a key such as ``user:83117`` is undone by guessing (#638).
+
+    The pair is logged at ``DEBUG`` here, whatever the caller logs: nothing
+    else could tell which key a reference in a warning or an error stands for.
     """
     digest = hmac.digest(_LOG_REF_KEY, value.encode("utf-8", "surrogatepass"), "sha256")
-    return digest.hex()[:12]
+    ref = digest.hex()[:12]
+    logger.debug("key_ref=%s key=%s", ref, value)
+    return ref
 
 
 # Status replayed for entries stored before ``CacheEntry`` carried a status code.

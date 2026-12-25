@@ -199,3 +199,15 @@ def test_key_ref_differs_between_processes() -> None:
     refs = {_run(code).stdout.strip(), _run(code).stdout.strip(), log_ref("user:1")}
 
     assert len(refs) == 3
+
+
+def test_every_key_ref_is_logged_with_its_key_at_debug(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error or a warning shows only the reference, which nobody can compute."""
+    with caplog.at_level(logging.DEBUG, logger="fastapi_cachex.types"):
+        ref = log_ref("lock:user:83117")
+
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.DEBUG, f"key_ref={ref} key=lock:user:83117")
+    ]
