@@ -97,6 +97,22 @@ async def test_a_tag_that_got_its_version_meanwhile_stops_the_store(
     assert await _tags.versions_to_record(manager.backend, before) is None
 
 
+async def test_values_computed_at_once_under_a_new_tag_are_all_stored(
+    manager: CacheManager,
+) -> None:
+    """Only the first was, so a tag whose version expired cost a second run (#659)."""
+    first = await _tags.versions_before(manager.backend, TAGS[:1])
+    second = await _tags.versions_before(manager.backend, TAGS[:1])
+
+    versions = await _tags.versions_to_record(manager.backend, first)
+
+    assert versions is not None
+    assert await _tags.versions_to_record(manager.backend, second) == versions
+    # An invalidation still stops one that was computed before it.
+    await manager.invalidate_tags(TAGS[0])
+    assert await _tags.versions_to_record(manager.backend, second) is None
+
+
 async def test_has_and_add_see_an_invalidated_value_as_absent(
     manager: CacheManager,
 ) -> None:
