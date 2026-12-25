@@ -15,6 +15,7 @@ Both now bypass the backend and are sent with ``private``.
 
 import logging
 from typing import Annotated
+from typing import Any
 
 import pytest
 from fastapi import APIRouter
@@ -26,8 +27,17 @@ from fastapi.security import APIKeyCookie
 from fastapi.security import APIKeyHeader
 from fastapi.security import APIKeyQuery
 from fastapi.testclient import TestClient
+from pydantic import AliasChoices
+from pydantic import AliasPath
 from pydantic import BaseModel
+from pydantic import BeforeValidator
+from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import Json
+from pydantic import PlainValidator
+from pydantic import RootModel
+from pydantic import SkipValidation
+from pydantic import model_validator
 from starlette.middleware.sessions import SessionMiddleware
 
 from fastapi_cachex import BackendProxy
@@ -245,6 +255,201 @@ async def test_a_cookie_parameter_model_counts_its_fields() -> None:
     assert _get(client, "/me") == ("bob", "BYPASS")
 
 
+class _OtherCookies(BaseModel):
+    other: str | None = None
+
+
+class _ChoiceCookies(BaseModel):
+    who: str | None = Field(None, validation_alias=AliasChoices("tok", "t"))
+
+
+class _AllCookies(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class _BeforeCookies(BaseModel):
+    sid: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_name(cls, data: Any) -> Any:
+        return {"sid": data.get("sid") or data.get("tok")}
+
+
+class _WrappedCookies(BaseModel):
+    sid: str | None = None
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _old_name(cls, data: Any, handler: Any) -> Any:
+        return handler({"sid": data.get("tok")})
+
+
+class _InitCookies(BaseModel):
+    sid: str | None = None
+
+    def __init__(self, **data: Any) -> None:
+        super().__init__(sid=data.get("tok"))
+
+
+class _OneCookie(BaseModel):
+    tok: str | None = None
+
+
+class _RootCookies(RootModel[dict[str, str]]):
+    pass
+
+
+# FastAPI builds a deferred model's validator on the first request, and lets
+# pydantic's warning about the parameter's alias through.
+_DEFERRED = pytest.mark.filterwarnings("ignore:The 'alias' attribute with value")
+
+
+class _DeferredCookies(_OtherCookies):
+    """On pydantic 2.7 its class shows the parent's schema, without validator."""
+
+    model_config = ConfigDict(defer_build=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_name(cls, data: Any) -> Any:
+        return {"other": data.get("tok")}
+
+
+class _PathCookies(BaseModel):
+    sid: str | None = Field(
+        None, validation_alias=AliasChoices(AliasPath("tok"), "nope")
+    )
+
+
+class _PlainDeferredCookies(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
+    other: str | None = None
+
+
+class _RecursiveCookies(BaseModel):
+    other: str | None = None
+    inner: "_RecursiveCookies | None" = None
+
+
+class _CheckedCookies(BaseModel):
+    """Sees only its own fields: `mode="after"` gets the finished model."""
+
+    other: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> "_CheckedCookies":
+        return self
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        pytest.param(Annotated[_Cookies | None, Cookie()], id="optional-model"),
+        pytest.param(Annotated[_OtherCookies | _Cookies, Cookie()], id="union"),
+        pytest.param(Annotated[_ChoiceCookies, Cookie()], id="choices-of-a-field"),
+        pytest.param(
+            Annotated[str | None, Cookie(validation_alias=AliasChoices("tok", "t"))],
+            id="choices-of-a-parameter",
+        ),
+        pytest.param(Annotated[_AllCookies, Cookie()], id="extra-fields"),
+        pytest.param(Annotated[_BeforeCookies, Cookie()], id="before-validator"),
+        pytest.param(Annotated[_WrappedCookies, Cookie()], id="wrap-validator"),
+        pytest.param(Annotated[_InitCookies, Cookie()], id="custom-init"),
+        pytest.param(Annotated[_RootCookies, Cookie()], id="root-model"),
+        pytest.param(
+            Annotated[RootModel[_OneCookie], Cookie()], id="root-model-of-a-model"
+        ),
+        pytest.param(
+            Annotated[
+                _OtherCookies,
+                BeforeValidator(lambda data: {"other": data.get("tok")}),
+                Cookie(),
+            ],
+            id="validator-on-the-parameter",
+        ),
+        pytest.param(
+            Annotated[
+                _OtherCookies,
+                PlainValidator(lambda data: data.get("tok")),
+                Cookie(),
+            ],
+            id="plain-validator-on-the-parameter",
+        ),
+        pytest.param(
+            Annotated[_OtherCookies, SkipValidation, Cookie()], id="skip-validation"
+        ),
+        pytest.param(
+            Annotated[_DeferredCookies, Cookie()],
+            id="inherited-deferred",
+            marks=_DEFERRED,
+        ),
+        pytest.param(Annotated[_PathCookies, Cookie()], id="alias-path"),
+        pytest.param(
+            Annotated[_OtherCookies | _AllCookies | None, Cookie()],
+            id="union-with-extra-fields",
+        ),
+    ],
+)
+async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
+    """The first caller's response was served to the next (#726)."""
+    app = FastAPI()
+
+    async def me(cookies: Any = None) -> str:
+        return repr(cookies)
+
+    me.__annotations__["cookies"] = annotation
+    app.get("/me")(cache(ttl=60, debug_header=True)(me))
+
+    client = TestClient(app)
+    for caller in ("alice", "bob"):
+        client.cookies.set("tok", caller)
+        # Not every form is read by the oldest FastAPI supported; it bypasses
+        # the cache all the same.
+        body, outcome = _get(client, "/me")
+        assert outcome == "BYPASS"
+        assert "alice" not in str(body) or caller == "alice"
+
+    client.cookies.clear()
+    assert _get(client, "/me")[1] == "MISS"
+    assert _get(client, "/me")[1] == "HIT"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        _OtherCookies,
+        _CheckedCookies,
+        pytest.param(_PlainDeferredCookies, marks=_DEFERRED),
+        _RecursiveCookies,
+        _OtherCookies | None,
+        # Read by the parameter's own name, whatever the model in it can read.
+        Json[_OtherCookies] | None,
+        Json[_AllCookies] | None,
+        Json[list[_BeforeCookies]] | None,
+        Json[dict[str, _OtherCookies]] | None,
+    ],
+)
+async def test_a_cookie_a_plain_model_cannot_read_does_not_count(model: Any) -> None:
+    app = FastAPI()
+
+    async def me(cookies: Any) -> str:
+        return repr(cookies)
+
+    me.__annotations__["cookies"] = Annotated[model, Cookie()]
+    me.__defaults__ = (_OtherCookies(),)
+    app.get("/me")(cache(ttl=60, debug_header=True)(me))
+
+    client = TestClient(app)
+    if client.get("/me").status_code == 422:
+        pytest.skip("this FastAPI cannot read such a parameter")
+    client.cookies.set("analytics", "1")
+    await BackendProxy.get().clear()
+    assert _get(client, "/me")[1] == "MISS"
+    assert _get(client, "/me")[1] == "HIT"
+
+
 async def test_an_aliased_cookie_and_router_and_app_dependencies_count() -> None:
     inner = FastAPI(dependencies=[Depends(_API_KEY)])
     router = APIRouter(
@@ -337,3 +542,27 @@ async def test_an_api_key_header_vary_does_not_hash_does_not_count() -> None:
     client = TestClient(app)
     assert _get(client, "/me", headers={"X-Client": "a"}) == ("a", "BYPASS")
     assert not await BackendProxy.get().get_all_keys()
+
+
+async def test_a_model_sent_as_json_is_read_by_the_name_of_the_parameter() -> None:
+    app = FastAPI()
+
+    @app.get("/me")
+    @cache(ttl=60, debug_header=True)
+    async def me(prefs: Annotated[Json[_OneCookie] | None, Cookie()] = None) -> str:
+        return repr(prefs)
+
+    client = TestClient(app)
+    alice, bob = (
+        client.get("/me", headers={"Cookie": f'prefs={{"tok":"{name}"}}'})
+        for name in ("alice", "bob")
+    )
+    # Some FastAPI versions answer both with a 422.
+    assert alice.status_code == bob.status_code
+    assert "alice" not in bob.text
+
+
+def test_a_parameter_that_cannot_be_judged_may_read_any_cookie() -> None:
+    from fastapi_cachex._route import _reads_only_its_fields
+
+    assert _reads_only_its_fields(object()) is False

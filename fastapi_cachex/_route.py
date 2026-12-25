@@ -12,9 +12,13 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field
+from types import UnionType
+from typing import Annotated
 from typing import Any
 from typing import Literal
+from typing import Union
 from typing import get_args
+from typing import get_origin
 
 from fastapi import BackgroundTasks
 from fastapi import Request
@@ -22,7 +26,9 @@ from fastapi import Response
 from fastapi.security import APIKeyCookie
 from fastapi.security import APIKeyHeader
 from pydantic import AliasChoices
+from pydantic import AliasPath
 from pydantic import BaseModel
+from pydantic import Json
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import _tags
@@ -236,6 +242,72 @@ async def _read_entry(
     return entry, True
 
 
+# In place of a cookie's name: a model that may read them all.
+_ANY_COOKIE = "*"
+
+
+def _models_of(annotation: object) -> list[type[BaseModel]]:
+    """The models FastAPI may read a parameter as: its annotation, or in a union.
+
+    ``Cookies | None`` too, which newer FastAPI reads as a model. Not one in
+    a list or in ``Json[...]``: such a parameter is read by its own name.
+    """
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return [annotation]
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        annotation, *metadata = get_args(annotation)
+        return [] if _is_json(metadata) else _models_of(annotation)
+    if origin not in (Union, UnionType):
+        return []
+    return [model for kind in get_args(annotation) for model in _models_of(kind)]
+
+
+def _is_json(metadata: Iterable[object]) -> bool:
+    return any(Json in (each, type(each)) for each in metadata)
+
+
+def _reads_only_its_fields(param: object) -> bool:
+    """Whether a model parameter sees no cookie its fields do not name (#726).
+
+    FastAPI passes a ``Cookie()`` model every cookie sent. Extra fields, a
+    validator that runs before the fields, an ``__init__`` of its own and a
+    ``RootModel`` can all read them. Judged by the schema FastAPI validates
+    with, which also has what is on the parameter: a ``BeforeValidator``,
+    ``SkipValidation``. Fails closed: anything not known to be plain may.
+    """
+    refs: dict[str, Any] = {}
+
+    def plain(schema: Any) -> bool:
+        kind = schema["type"]
+        if kind == "definitions":
+            refs.update({each["ref"]: each for each in schema["definitions"]})
+        elif kind == "definition-ref":
+            return plain(refs[schema["schema_ref"]])
+        elif kind == "union":
+            scalars = ("none", "str", "int", "float", "bool")
+            return all(
+                each["type"] in scalars or plain(each) for each in schema["choices"]
+            )
+        elif kind == "model-fields":
+            return bool(schema.get("extra_behavior") != "allow")
+        elif kind == "model":
+            if (
+                schema.get("custom_init")
+                or schema.get("root_model")
+                or schema.get("config", {}).get("extra_fields_behavior") == "allow"
+            ):
+                return False
+        elif kind not in ("default", "nullable", "function-after"):
+            return False
+        return plain(schema["schema"])
+
+    try:
+        return plain(param._type_adapter.core_schema)  # type: ignore[attr-defined]  # noqa: SLF001
+    except Exception:  # noqa: BLE001 - another FastAPI, or an unusual schema
+        return False
+
+
 def _field_names(name: str, info: object) -> set[str]:
     """Every name a field can be read under: its own, ``alias``, ``validation_alias``."""
     names = {name}
@@ -243,8 +315,10 @@ def _field_names(name: str, info: object) -> set[str]:
         getattr(info, "alias", None),
         getattr(info, "validation_alias", None),
     ):
-        if isinstance(alias, str):
-            names.add(alias)
+        for choice in alias.choices if isinstance(alias, AliasChoices) else [alias]:
+            first = choice.path[0] if isinstance(choice, AliasPath) else choice
+            if isinstance(first, str):
+                names.add(first)
     return names
 
 
@@ -253,21 +327,23 @@ def _cookie_names(param: object) -> set[str]:
 
     All of them, as FastAPI also reads a cookie by ``validation_alias`` and,
     under ``populate_by_name``, by the field name; counting one too many only
-    costs a cache hit.
+    costs a cache hit, and missing one serves a caller another's response (#726).
     """
     info = getattr(param, "field_info", None)
-    annotation = getattr(info, "annotation", None)
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        # `Annotated[Cookies, Cookie()]` reads each field as a cookie.
-        return {
-            cookie
-            for name, field in annotation.model_fields.items()
-            for cookie in _field_names(name, field)
-        }
     names = _field_names(getattr(param, "name", ""), info)
     alias = getattr(param, "alias", None)
     if isinstance(alias, str):
         names.add(alias)
+    # `Annotated[Cookies, Cookie()]` reads each field as a cookie. The
+    # parameter's own name stays: `Json[Cookies]` is read by it, and in some
+    # FastAPI versions a union of models too.
+    json = _is_json(getattr(info, "metadata", ()))
+    models = [] if json else _models_of(getattr(info, "annotation", None))
+    for model in models:
+        for name, declared in model.model_fields.items():
+            names |= _field_names(name, declared)
+    if models and not _reads_only_its_fields(param):
+        names.add(_ANY_COOKIE)
     return names
 
 
@@ -530,6 +606,8 @@ def _request_credentials(
             found.append((f"the {name} header (an API key)", name.lower()))
         elif where == "cookie" and name in request.cookies:
             found.append((f"the {name} cookie", "cookie"))
+        elif where == "cookie" and name == _ANY_COOKIE and request.cookies:
+            found.append(("a cookie (a model may read any)", "cookie"))
     return found
 
 
