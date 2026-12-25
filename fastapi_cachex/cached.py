@@ -135,7 +135,9 @@ def _jsonable_argument(lent: _Lent, value: object) -> object:
         if found != "secret":
             lent.rewind()  # a serializer may have read an iterator (#678)
             encoded = _jsonable_form(lent, value)
-        if found == "secret" or (found == "unseen" and _wrote_a_mask(value, encoded)):
+        if found == "secret" or (
+            found == "unseen" and _wrote_a_mask(lent, value, encoded)
+        ):
             # pydantic writes a secret as "**********", so calls that differ
             # only in it would share one key, and one caller get another's
             # result (#654).

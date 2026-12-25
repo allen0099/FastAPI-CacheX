@@ -2127,6 +2127,37 @@ class _Child(BaseModel):
         return 0
 
 
+async def test_what_rows_with_a_set_of_models_share_is_walked_once(
+    cache_manager: CacheManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also where they refer back to it, which must not go on forever."""
+    from fastapi_cachex import manager as module
+
+    walked: list[object] = []
+    written = module._written_fields
+
+    def counting(value: object) -> list[object]:
+        walked.append(value)
+        return written(value)
+
+    class Row(_Tagged):
+        parent: Any
+
+        @field_serializer("parent")
+        def _id(self, parent: object) -> int:
+            return 0
+
+    monkeypatch.setattr(module, "_written_fields", counting)
+    rows: list[Row] = []
+    rows += [Row(tags={_Tag(name="a")}, parent=_AnyValue(value=rows)) for _ in range(9)]
+    for row in rows:
+        row.parent.value = rows
+    await cache_manager.set("k", rows)
+
+    assert len(await cache_manager.get("k")) == len(rows)
+    assert len(walked) < 5 * len(rows)
+
+
 async def test_what_rows_share_is_walked_once(
     cache_manager: CacheManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2184,6 +2215,10 @@ class _TaggedSecret(_Tagged):
 
 class _TaggedBytes(_Tagged):
     token: SecretBytes
+
+
+class _AnyValue(BaseModel):
+    value: Any
 
 
 class _TaggedAny(_Tagged):
@@ -2353,7 +2388,8 @@ async def test_a_stored_dataclass_keeps_its_hash(cache_manager: CacheManager) ->
 
 async def test_a_failed_store_keeps_the_items(cache_manager: CacheManager) -> None:
     model = _Numbers(values=[1, 2])
-    await cache_manager.set("k", model)
+    await cache_manager.set("k", [model, model])
+    assert await cache_manager.get("k") == [{"values": [1, 2]}] * 2
     with pytest.raises(TypeError):
         await cache_manager.set("k", [model, object()])
 

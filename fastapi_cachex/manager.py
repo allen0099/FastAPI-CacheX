@@ -291,31 +291,36 @@ def _find_unkeyable(value: Any, *, iterators: bool | None) -> str | None:
     return "unseen" if id(_UNDUMPED) in seen else None
 
 
-def _wrote_a_mask(value: Any, encoded: Any) -> bool:
+def _wrote_a_mask(lent: "_Lent", value: Any, encoded: Any) -> bool:
     """Whether the JSON form of a value holds the mask of a secret in the value.
 
     For one ``_find_unkeyable`` could not see into: pydantic cannot dump a set
     of models in python mode, as a dict has no hash (#730). A secret alone is
-    no reason to refuse, since the declared types may not write it; one that
-    only a serializer creates is not found. An empty secret is written as "",
-    which says just that, and is all over most values.
+    no reason to refuse, since the declared types may not write it; other text
+    that equals its mask is taken for it. Not found is one that only a
+    serializer creates or gets from a private or excluded attribute, nor an
+    empty one: it is written as "", which is all over most values.
     """
-    masks: set[str] = set()
-    for item in _parts(value):
+    for item in _parts(value, lent.searched):
         if isinstance(item, _SECRETS):
-            masks.add(str(item))
+            lent.masks.add(str(item))
             with contextlib.suppress(Exception):  # `SecretBytes`: not its str()
-                masks.add(_adapter(type(item)).dump_python(item, mode="json"))
-    masks.discard("")
-    return bool(masks) and any(
-        isinstance(part, str) and part in masks for part in _parts(encoded)
+                form = _adapter(type(item)).dump_python(item, mode="json")
+                if form != item.get_secret_value():
+                    lent.masks.add(form)
+    lent.masks.discard("")
+    return bool(lent.masks) and any(
+        isinstance(part, str) and part in lent.masks for part in _parts(encoded, {})
     )
 
 
-def _parts(value: Any) -> Iterator[Any]:
-    """A value and all it holds, each object once: fields, items, dict keys."""
+def _parts(value: Any, seen: dict[int, Any]) -> Iterator[Any]:
+    """A value and all it may write: fields, items and dict keys.
+
+    Not what is in an object seen before, so that a cycle ends, and what the
+    values of one ``json.dumps`` share is walked once.
+    """
     stack = [value]
-    seen: dict[int, Any] = {}
     while stack:
         item = stack.pop()
         yield item
@@ -331,12 +336,13 @@ def _parts(value: Any) -> Iterator[Any]:
             stack.extend(item.given)
         elif isinstance(item, Enum):
             stack.append(item.value)
-        else:
-            stack.extend(inner for _, inner in _slots(item)[1])
-        kind: Any = type(item)
-        for name in _computed_names(kind):
-            with contextlib.suppress(Exception):
-                stack.append(getattr(item, name))
+        elif isinstance(item, BaseModel) or (
+            dataclasses.is_dataclass(item) and not isinstance(item, type)
+        ):
+            stack.extend(_written_fields(item))
+            for name in _computed_names(item.__class__):
+                with contextlib.suppress(Exception):
+                    stack.append(getattr(item, name))
 
 
 @functools.lru_cache(maxsize=256)
@@ -424,6 +430,9 @@ class _Lent:
         # Set to give only what was given before: what the encoder left unread
         # is not stored, so it is not searched either (it may have no end).
         self.ended = False
+        # For `_wrote_a_mask`: the masks of the secrets found so far, and where.
+        self.masks: set[str] = set()
+        self.searched: dict[int, Any] = {}
 
     def lend(self, value: Any) -> bool:
         """Whether the value's type declares an ``Iterable``; if not, it is left alone."""
@@ -616,7 +625,9 @@ def _jsonable(lent: _Lent, value: Any) -> Any:
             encoded = None if found == "secret" else to_jsonable_python(value)
     except (PydanticSerializationError, ValueError) as e:
         raise TypeError(msg) from e
-    secret = found == "secret" or (found == "unseen" and _wrote_a_mask(value, encoded))
+    secret = found == "secret" or (
+        found == "unseen" and _wrote_a_mask(lent, value, encoded)
+    )
     lent.rewind()
     if secret:
         # Stored as "**********", it would be read back, and validated by
