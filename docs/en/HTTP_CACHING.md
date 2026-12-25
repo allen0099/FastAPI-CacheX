@@ -679,7 +679,7 @@ route and input, for:
   `Range` and `If-Range`;
 - a body parameter declared on a route that answers GET;
 - `request.user`, once Starlette's `AuthenticationMiddleware` has
-  authenticated a caller, unless `vary` lists a
+  authenticated a caller, unless `vary` lists, without a normaliser, a
   [credential header](#credential-headers-are-hashed) the request sends.
 
 ```text

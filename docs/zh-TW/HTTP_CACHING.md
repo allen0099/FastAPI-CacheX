@@ -319,7 +319,7 @@ logging.getLogger("fastapi_cachex.cache").setLevel(logging.ERROR)
 
 - 在依賴樹的任何一層以 `Header()` 讀取、但不在 `vary` 中的標頭，包括 `Header()` 模型的欄位。不包括 `Host`（鍵的一部分）、`Authorization`（除非路由另有設定，否則會繞過後端）、`Cache-Control`、`If-None-Match`、`If-Modified-Since`、`Range` 與 `If-Range`；
 - 在會回應 GET 的路由上宣告的本文參數；
-- `request.user`：Starlette 的 `AuthenticationMiddleware` 驗證了某位呼叫者之後，除非 `vary` 列出該請求送出的[憑證標頭](#credential-headers-are-hashed)。
+- `request.user`：Starlette 的 `AuthenticationMiddleware` 驗證了某位呼叫者之後，除非 `vary` 列出該請求送出的[憑證標頭](#credential-headers-are-hashed)，且沒有為它設定正規化函式。
 
 ```text
 @cache keeps one entry of route '/greeting' for requests that differ in the accept-language header (read with Header()): the cache key does not hold it. If the response depends on it, one caller's response is served to the next: put it into the key (a header with @cache(vary=...), anything else with a key_builder), or set private=True. If it does not, key_builder=default_key_builder silences this, but not on a cache_authorized=True route, where that shares one entry between all callers. Logged once per route and input.
