@@ -15,6 +15,7 @@ Both now bypass the backend and are sent with ``private``.
 
 import logging
 from typing import Annotated
+from typing import Any
 
 import pytest
 from fastapi import APIRouter
@@ -26,7 +27,9 @@ from fastapi.security import APIKeyCookie
 from fastapi.security import APIKeyHeader
 from fastapi.security import APIKeyQuery
 from fastapi.testclient import TestClient
+from pydantic import AliasChoices
 from pydantic import BaseModel
+from pydantic import ConfigDict
 from pydantic import Field
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -243,6 +246,55 @@ async def test_a_cookie_parameter_model_counts_its_fields() -> None:
     assert _get(client, "/me") == ("alice", "BYPASS")
     client.cookies.set("tok", "bob")
     assert _get(client, "/me") == ("bob", "BYPASS")
+
+
+class _OtherCookies(BaseModel):
+    other: str | None = None
+
+
+class _ChoiceCookies(BaseModel):
+    who: str | None = Field(None, validation_alias=AliasChoices("tok", "t"))
+
+
+class _AllCookies(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        pytest.param(Annotated[_Cookies | None, Cookie()], id="optional-model"),
+        pytest.param(Annotated[_OtherCookies | _Cookies, Cookie()], id="union"),
+        pytest.param(Annotated[_ChoiceCookies, Cookie()], id="choices-of-a-field"),
+        pytest.param(
+            Annotated[str | None, Cookie(validation_alias=AliasChoices("tok", "t"))],
+            id="choices-of-a-parameter",
+        ),
+        pytest.param(Annotated[_AllCookies, Cookie()], id="extra-fields"),
+    ],
+)
+async def test_every_form_of_cookie_parameter_counts(annotation: Any) -> None:
+    """The first caller's response was served to the next (#726)."""
+    app = FastAPI()
+
+    async def me(cookies: Any = None) -> str:
+        return repr(cookies)
+
+    me.__annotations__["cookies"] = annotation
+    app.get("/me")(cache(ttl=60, debug_header=True)(me))
+
+    client = TestClient(app)
+    for caller in ("alice", "bob"):
+        client.cookies.set("tok", caller)
+        # Not every form is read by the oldest FastAPI supported; it bypasses
+        # the cache all the same.
+        body, outcome = _get(client, "/me")
+        assert outcome == "BYPASS"
+        assert "alice" not in str(body) or caller == "alice"
+
+    client.cookies.clear()
+    assert _get(client, "/me")[1] == "MISS"
+    assert _get(client, "/me")[1] == "HIT"
 
 
 async def test_an_aliased_cookie_and_router_and_app_dependencies_count() -> None:
