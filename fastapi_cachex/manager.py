@@ -46,6 +46,7 @@ from . import _stored_response
 from . import _tags
 from ._coalesce import _claim_refresh
 from ._coalesce import _release_refresh
+from ._throttle import warn_throttled
 from .backends.base import BaseCacheBackend
 from .backends.base import validate_ttl
 from .cache_key import GLOB_SPECIAL
@@ -973,7 +974,8 @@ class CacheManager:
                 raise
             # No traceback: a failing upstream fails every refresh.
             _emit("stale", "app", key)
-            logger.warning(
+            warn_throttled(
+                logger,
                 "Refreshing a stale value failed (%s: %r); returning it; key_ref=%s",
                 type(e).__name__,
                 error_text(e),
@@ -985,11 +987,14 @@ class CacheManager:
             if held is not None:
                 try:
                     await held.release()
-                except Exception:
-                    logger.warning(
-                        "Failed to release the refresh lock for key_ref=%s",
+                except Exception as e:  # noqa: BLE001 - it expires by itself
+                    warn_throttled(
+                        logger,
+                        "Failed to release the refresh lock (%s: %r) for key_ref=%s",
+                        type(e).__name__,
+                        error_text(e),
                         log_ref(key),
-                        exc_info=True,
+                        exc_info=e,
                     )
 
     async def _lookup(self, key: str, type_: Any, log: _DecodeLog) -> Any:
@@ -1109,11 +1114,15 @@ class CacheManager:
             try:
                 try:
                     await lock_instance.release()
-                except Exception:
-                    logger.warning(
-                        "Failed to release stampede protection lock for key_ref=%s",
+                except Exception as e:  # noqa: BLE001 - it expires by itself
+                    warn_throttled(
+                        logger,
+                        "Failed to release stampede protection lock (%s: %r) for "
+                        "key_ref=%s",
+                        type(e).__name__,
+                        error_text(e),
                         log_ref(key),
-                        exc_info=True,
+                        exc_info=e,
                     )
             finally:
                 _HELD_LOCKS.reset(token)
@@ -1151,7 +1160,8 @@ class CacheManager:
                             f"{wait_timeout}s (key_ref={key_ref})"
                         )
                         raise LockTimeoutError(msg)
-                    logger.warning(
+                    warn_throttled(
+                        logger,
                         "Cache stampede wait timeout exceeded for key_ref=%s; computing directly",
                         log_ref(key),
                     )

@@ -20,7 +20,7 @@ from fastapi_cachex import BackendProxy
 from fastapi_cachex import cache
 from fastapi_cachex import events
 from fastapi_cachex import set_event_handler
-from fastapi_cachex._route import _failure_log
+from fastapi_cachex._throttle import _failure_log
 from fastapi_cachex.backends import MemcachedBackend
 from fastapi_cachex.backends.memory import MemoryBackend
 from fastapi_cachex.types import CacheEntry

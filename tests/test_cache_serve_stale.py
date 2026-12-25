@@ -28,6 +28,7 @@ from fastapi_cachex import _stored_response as stored_response
 from fastapi_cachex._coalesce import _REFRESHING
 from fastapi_cachex._coalesce import _claim_refresh
 from fastapi_cachex._coalesce import _release_refresh
+from fastapi_cachex._throttle import _failure_log
 from fastapi_cachex.cache import cache
 from fastapi_cachex.exceptions import CacheXError
 from fastapi_cachex.proxy import BackendProxy
@@ -438,6 +439,55 @@ def test_error_mode_answers_a_failure_from_the_stale_entry(
     # The entry is as it was: once the handler recovers, it is replaced.
     handler.fail = None
     assert _seen(client.get("/item")) == (200, "run 3", "MISS")
+
+
+@pytest.mark.parametrize(
+    ("stale", "failure", "message"),
+    [
+        ("error", RuntimeError("boom"), "Handler failed"),
+        ("error", 503, "Handler answered 503"),
+        ("revalidate", RuntimeError("boom"), "Refreshing the stale entry failed"),
+        ("revalidate", 503, "Refresh not stored"),
+    ],
+)
+def test_a_failing_handler_warns_once_a_minute_per_route(
+    clock: _Clock,
+    caplog: pytest.LogCaptureFixture,
+    stale: str,
+    failure: Exception | int,
+    message: str,
+) -> None:
+    """Every request during an outage of the upstream logged a warning (#659)."""
+    app = FastAPI()
+    failing: list[bool] = []
+
+    @app.get("/other")
+    @app.get("/item/{n}")
+    @cache(ttl=TTL, stale=stale, stale_ttl=STALE_TTL, serve_stale=True)  # type: ignore[arg-type]
+    async def item(n: int = 0) -> Response:
+        if failing and isinstance(failure, Exception):
+            raise failure
+        return Response(b"x", status_code=failure if failing else 200)  # type: ignore[arg-type]
+
+    client = TestClient(app)
+    paths = [f"/item/{n}" for n in range(4)] + ["/other"]
+    for path in paths:
+        client.get(path)
+    clock.now += TTL + 1
+    failing.append(True)
+
+    with caplog.at_level(logging.DEBUG, logger="fastapi_cachex.cache"):
+        for path in paths:
+            assert client.get(path).status_code == 200
+
+    logged = [r for r in caplog.records if message in r.getMessage()]
+    assert len(logged) == 5
+    # One for the route, whatever the path; another route's is not hidden.
+    warnings = [r.getMessage() for r in logged if r.levelno == logging.WARNING]
+    assert ["'/item/0'" in warnings[0], "'/other'" in warnings[1]] == [True, True]
+    assert len(warnings) == 2
+    # Keyed by the template: requested paths would grow it without a bound.
+    assert {route for _, route in _failure_log} == {"/item/{n}", "/other"}
 
 
 class _DomainNotFoundError(Exception):

@@ -169,9 +169,11 @@ def _memory_fallback() -> BaseCacheBackend:
     logger.warning(
         "No cache backend configured; registering an in-process MemoryBackend. "
         "Its cache is per process: under multiple workers, invalidation reaches "
-        "only one worker and the others keep serving stale entries. Call "
-        "BackendProxy.set(...) at startup to configure a shared backend, or "
-        "BackendProxy.set(MemoryBackend()) to keep the in-memory cache without "
-        "this warning."
+        "only one worker and the others keep serving stale entries. It also has "
+        "no size limit: every distinct query string of a cached route adds an "
+        "entry until it expires. Call BackendProxy.set(...) at startup to "
+        "configure a shared backend, or "
+        "BackendProxy.set(MemoryBackend(max_entries=...)) to keep the in-memory "
+        "cache, bounded and without this warning."
     )
     return MemoryBackend()

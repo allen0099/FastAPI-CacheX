@@ -52,14 +52,15 @@ cache, as on Redis and Memcached, which decode a new entry on every read
 When `@cache`, `CacheBackend` or `AppCache` registers this fallback because no
 backend was set, the `fastapi_cachex.proxy` logger logs a `WARNING` once per
 process, since its cache is per process: under multiple workers, invalidation
-reaches only one worker. Set the backend explicitly at startup to silence it;
-an explicit `MemoryBackend` does not log it:
+reaches only one worker. The fallback also has no size limit (see `max_entries`
+below). Set the backend explicitly at startup to silence the warning; an
+explicit `MemoryBackend` does not log it:
 
 ```python
 from fastapi_cachex.backends import MemoryBackend
 from fastapi_cachex import BackendProxy
 
-backend = MemoryBackend()
+backend = MemoryBackend(max_entries=10_000)
 BackendProxy.set(backend)
 ```
 

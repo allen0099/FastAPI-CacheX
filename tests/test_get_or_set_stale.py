@@ -178,6 +178,25 @@ async def test_a_failing_refresh_returns_the_stale_value(
     assert await _get(manager, factory) == "run 3"
 
 
+async def test_failing_refreshes_warn_once_a_minute_whatever_the_key(
+    manager: CacheManager,
+    factory: _Factory,
+    clock: _Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every call logged a warning while the upstream was down (#659)."""
+    for n in range(3):
+        await manager.get_or_set(f"k{n}", factory, ttl=TTL, stale_ttl=TTL)
+    clock.now += TTL + 1
+    factory.fail = True
+
+    with caplog.at_level(logging.WARNING, logger="fastapi_cachex.manager"):
+        for n in range(3):
+            await manager.get_or_set(f"k{n}", factory, ttl=TTL, stale_ttl=TTL)
+
+    assert len(caplog.records) == 1
+
+
 async def test_a_failed_refresh_is_a_miss_and_a_stale_event(
     manager: CacheManager, factory: _Factory, clock: _Clock
 ) -> None:

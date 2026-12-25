@@ -6,6 +6,7 @@ original, so code that caught ``redis.exceptions.ConnectionError`` or
 backends at a port nothing listens on.
 """
 
+import asyncio
 import pickle
 import socket
 
@@ -123,6 +124,30 @@ def test_the_subclass_is_built_once_per_type() -> None:
     assert type(first) is type(second)
     assert type(first) is not type(as_unavailable(ConnectionResetError("reset")))
     assert str(second) == "slower"
+
+
+async def test_a_server_that_closes_the_connection_is_named() -> None:
+    """pymemcache's error for it has no text, so it logged as ``''`` (#659)."""
+    exceptions = pytest.importorskip("pymemcache.exceptions")
+
+    async def close(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readline()
+        writer.close()
+
+    server = await asyncio.start_server(close, "127.0.0.1", 0)
+    backend = MemcachedBackend(
+        servers=[f"127.0.0.1:{server.sockets[0].getsockname()[1]}"]
+    )
+    try:
+        with pytest.raises(BackendUnavailableError) as excinfo:
+            await backend.get("k")
+    finally:
+        await backend.aclose()
+        server.close()
+    _assert_unavailable(excinfo.value, exceptions.MemcacheUnexpectedCloseError)
+    assert str(excinfo.value) == (
+        "the connection to the cache server failed (MemcacheUnexpectedCloseError)"
+    )
 
 
 def test_it_survives_pickling() -> None:

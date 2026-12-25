@@ -258,6 +258,12 @@ def add_routes(
     required: pass your guard, or ``dependencies=[]`` to mount the routes
     unguarded on purpose (local or test setups).
 
+    Each request to either route reads every entry of the backend, bodies and
+    application cache values included, into this process's memory. On a large
+    Redis that is slow and takes about as much memory as the cache holds, so
+    open the routes by hand rather than have a dashboard or a health check
+    poll them.
+
     Args:
         app: FastAPI application instance
         prefix: URL prefix for the routes (e.g., "/api/cache", "/admin/cache").
