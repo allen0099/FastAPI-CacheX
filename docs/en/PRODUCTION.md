@@ -41,6 +41,11 @@ to the section that explains it; most are a line of configuration.
   or `vary` on a credential header such as `Authorization` or `X-API-Key`
   ([Requests with credentials](HTTP_CACHING.md#requests-with-credentials),
   [Authenticated endpoints](HTTP_CACHING.md#authenticated-endpoints)).
+- [ ] **Set a secret if you `vary` on a credential header.** The key then holds
+  a hash of the credential, which someone who can read the keys can test
+  guesses against. `set_vary_secret()` or `FASTAPI_CACHEX_VARY_SECRET`, the
+  same in every process, prevents that
+  ([Keying the digests with a secret](HTTP_CACHING.md#vary-secret)).
 - [ ] **Vary on every header the response depends on**, such as
   `Accept-Language`; without it the first variant is served to everyone
   ([Varying on request headers](HTTP_CACHING.md#varying-on-request-headers)).

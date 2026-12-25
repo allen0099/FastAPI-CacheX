@@ -13,6 +13,8 @@ configured backend.
 
 ::: fastapi_cachex.VaryNormaliser
 
+::: fastapi_cachex.set_vary_secret
+
 ::: fastapi_cachex.cache.build_cache_key
 
 ::: fastapi_cachex.cache.default_key_builder

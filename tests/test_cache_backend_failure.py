@@ -4,7 +4,6 @@ A cache is an optimisation: by default a failing backend makes the route answer
 uncached instead of turning every cached route into a 500.
 """
 
-import hashlib
 import logging
 from collections.abc import Iterable
 from datetime import timedelta
@@ -24,6 +23,7 @@ from fastapi_cachex._route import _failure_log
 from fastapi_cachex.backends import MemcachedBackend
 from fastapi_cachex.backends.memory import MemoryBackend
 from fastapi_cachex.types import CacheEntry
+from fastapi_cachex.types import log_ref
 from tests.live_servers import MEMCACHED_SERVER
 from tests.live_servers import requires_memcached
 
@@ -191,9 +191,8 @@ def test_failure_warning_does_not_log_the_cache_key(
     key = debug.split(" key=", 1)[1]
     assert "token=s3cr3t-token" in key
     assert "tenant-secret" in key
-    digest = hashlib.sha256(key.encode()).hexdigest()[:12]
-    assert f"key_ref={digest}" in warning
-    assert f"key_ref={digest}" in debug
+    assert f"key_ref={log_ref(key)}" in warning
+    assert f"key_ref={log_ref(key)}" in debug
 
 
 async def test_failure_warning_escapes_control_characters_in_the_path(

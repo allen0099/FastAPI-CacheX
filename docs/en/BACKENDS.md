@@ -427,7 +427,7 @@ server must not tie up the thread pool.
   (see [When the backend fails](HTTP_CACHING.md#when-the-backend-fails)).
   `CacheManager` (`set`, `add`, `get_or_set`), `@cached` and direct `set()`,
   `set_if_absent()` and `set_if_equals()` calls raise `ValueTooLargeError`, a
-  `CacheXError` whose message gives the encoded size and a digest of the key. Nothing is stored, and the server also drops
+  `CacheXError` whose message gives the encoded size and the key's [`key_ref`](HTTP_CACHING.md#when-the-backend-fails). Nothing is stored, and the server also drops
   the value a refused `set()` would have replaced, so the key reads as missing
   afterwards; a refused `set_if_absent()` leaves the existing value. A
   `set_many()` with one value over the limit raises it too, and may have
@@ -732,7 +732,7 @@ found = await backend.get_many(["a", "b", "c"])  # {"a": entry_a, "b": entry_b}
     - **Memcached**: not atomic. The entries go out as one batch of `set`
       commands per server, and the server stores each on its own. If one
       value is over the item size limit the call raises `ValueTooLargeError`,
-      whose message gives the size and key digest of the largest value in the
+      whose message gives the size and `key_ref` of the largest value in the
       batch, and the other entries may have been stored. The same holds when a
       server goes away mid-batch, or when one of several servers fails.
 

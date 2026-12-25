@@ -14,6 +14,7 @@ FastAPI-CacheX 應用程式承接真實流量之前要確認的事項。每一�
 ## 誰會看到什麼 {#who-sees-what}
 
 - [ ] **清楚哪些路由是每個使用者各自的。** 帶有 `Authorization`、Session、API key，或路由的依賴項會讀取之 cookie 的請求，會繞過後端。`public=True` 讓所有呼叫者共用同一個項目，因此只在回應對每個人都相同時使用。`cache_authorized=True` 只有在快取鍵能區分呼叫者時才有作用：加入使用者的 `key_builder`，或對 `Authorization`、`X-API-Key` 等憑證標頭設定 `vary`（[帶有憑證的請求](HTTP_CACHING.md#requests-with-credentials)、[需驗證身分的端點](HTTP_CACHING.md#authenticated-endpoints)）。
+- [ ] **對憑證標頭設定 `vary` 時，請設定密鑰。** 此時快取鍵中有該憑證的雜湊值，能讀取鍵的人可以拿猜測值逐一比對。在每個行程以 `set_vary_secret()` 或 `FASTAPI_CACHEX_VARY_SECRET` 設定相同的密鑰即可避免（[以密鑰計算摘要](HTTP_CACHING.md#vary-secret)）。
 - [ ] **對回應所依賴的每個標頭設定 `vary`**，例如 `Accept-Language`；沒有設定時，第一個版本會送給所有人（[依請求標頭區分](HTTP_CACHING.md#varying-on-request-headers)）。快取鍵遺漏 `Header()` 參數、本文或已驗證的 `request.user` 時，會有一則 `WARNING` 指出（[不在鍵中的輸入](HTTP_CACHING.md#unkeyed-inputs)）。
 - [ ] **不要開啟 `debug_header`。** `X-Cache-Reason` 會讓客戶端知道它的請求帶有 Session，或後端發生錯誤（[分辨命中與未命中](HTTP_CACHING.md#telling-a-hit-from-a-miss)）。
 - [ ] **保護監控路由。** `add_routes()` 本身沒有驗證；請傳入會檢查管理者身分的 `dependencies=[Depends(...)]`（[監控路由](HTTP_CACHING.md#monitoring-routes)）。

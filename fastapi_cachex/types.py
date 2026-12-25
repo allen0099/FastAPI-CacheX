@@ -1,7 +1,9 @@
 """Type definitions and type aliases for FastAPI-CacheX."""
 
-import hashlib
+import hmac
+import logging
 import re
+import secrets
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
@@ -10,6 +12,8 @@ from dataclasses import dataclass
 from fastapi import Request
 
 from fastapi_cachex.exceptions import CacheXError
+
+logger = logging.getLogger(__name__)
 
 # Separates the components of an HTTP cache key. Every client-controlled
 # component is percent-encoded first (see ``escape_key_component``), so a
@@ -57,15 +61,29 @@ def error_text(error: BaseException) -> str:
         return f"<unprintable {type(error).__name__}>"
 
 
+# Made once per process, so a reference cannot be tested against guessed keys
+# (#638). Workers forked after this import share it, which is harmless.
+_LOG_REF_KEY = secrets.token_bytes(32)
+
+
 def log_ref(value: str) -> str:
     """Return a short digest that identifies ``value`` in logs without revealing it.
 
     Cache keys carry the raw query string, ``vary`` header values and custom
     key components; logging them at ``WARNING`` would leak tokens, e-mail
-    addresses or user IDs into application logs. The same value always gives the same digest,
-    so a warning can still be matched to the full value logged at ``DEBUG``.
+    addresses or user IDs into application logs. Within one process the same
+    value always gives the same digest, so a warning can still be matched to
+    the full value logged at ``DEBUG``. Another process, or this one after a
+    restart, gives another: the digest is an HMAC under a random key, since a
+    plain hash of a key such as ``user:83117`` is undone by guessing (#638).
+
+    The pair is logged at ``DEBUG`` here, whatever the caller logs: nothing
+    else could tell which key a reference in a warning or an error stands for.
     """
-    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    digest = hmac.digest(_LOG_REF_KEY, value.encode("utf-8", "surrogatepass"), "sha256")
+    ref = digest.hex()[:12]
+    logger.debug("key_ref=%s key=%s", ref, value)
+    return ref
 
 
 # Status replayed for entries stored before ``CacheEntry`` carried a status code.

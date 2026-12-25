@@ -128,7 +128,9 @@ the key builder returns, and adds the names to the response's `Vary` header
 (see [Varying on request headers](HTTP_CACHING.md#varying-on-request-headers)).
 For the credential headers `Authorization`, `Proxy-Authorization` and
 `Cookie` a non-empty value is written as `sha256:<hex digest>`, so no token
-appears in the key.
+appears in the key; with `set_vary_secret()` it is `hmac-sha256:<hex digest>`,
+keyed with your secret (see
+[Keying the digests with a secret](HTTP_CACHING.md#vary-secret)).
 
 Query parameters are **sorted** by name (a stable sort: repeated values of one
 name keep the order sent), so `?page=1&limit=10` and `?limit=10&page=1` share
