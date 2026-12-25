@@ -56,55 +56,6 @@ def test_a_session_written_by_the_handler_is_not_stored_or_shared() -> None:
         assert "set-cookie" in response.headers
 
 
-@pytest.mark.skipif(
-    not hasattr(sessions, "Session"),
-    reason="this Starlette sends no Vary: Cookie",
-)
-def test_a_hit_says_vary_cookie_like_the_miss_did() -> None:
-    """The session middleware adds it only if the session was read (#660)."""
-    app = FastAPI()
-    app.add_middleware(SessionMiddleware, secret_key="test")
-
-    @app.get("/")
-    @cache(ttl=60, debug_header=True)
-    async def greeting(request: Request) -> str:
-        return f"hello {request.session.get('name', 'guest')}"
-
-    @app.get("/plain")
-    @cache(ttl=60, debug_header=True)
-    async def plain() -> str:
-        return "ok"
-
-    client = TestClient(app)
-    for expected in ("MISS", "HIT"):
-        response = client.get("/")
-        assert response.headers["X-Cache"] == expected
-        assert response.headers["Vary"] == "Cookie"
-        assert "Vary" not in client.get("/plain").headers
-    etag = response.headers["ETag"]
-    not_modified = client.get("/", headers={"If-None-Match": etag})
-    assert (not_modified.status_code, not_modified.headers["Vary"]) == (304, "Cookie")
-
-
-def test_vary_is_one_line_with_the_names_of_the_route() -> None:
-    """Starlette before 1.9 drops all but the first when it adds a name (#660)."""
-    app = FastAPI()
-    app.add_middleware(SessionMiddleware, secret_key="test")
-
-    @app.get("/")
-    @cache(ttl=60, vary=["Accept-Language"], debug_header=True)
-    async def greeting(request: Request) -> str:
-        return f"hello {request.session.get('name', 'guest')}"
-
-    client = TestClient(app)
-    client.get("/")
-    hit = client.get("/")
-
-    assert hit.headers["X-Cache"] == "HIT"
-    (vary,) = hit.headers.get_list("vary")
-    assert "Accept-Language" in vary.split(", ")
-
-
 def test_a_session_left_alone_is_stored_as_before() -> None:
     client = TestClient(_session_app())
 

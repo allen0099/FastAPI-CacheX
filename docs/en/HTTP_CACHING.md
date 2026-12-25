@@ -647,7 +647,7 @@ On a `cache_authorized=True` route whose key does not identify the caller, the
 message says so instead:
 
 ```text
-@cache bypassed the shared backend for route '/me': the request carried an Authorization header and the route sets cache_authorized=True, but the cache key does not identify the caller, so the response is not cached (it would be served to the next caller) and is sent with Cache-Control: private. Put the verified caller's identity into the key with a key_builder, or list the header that carries it in vary. To share one entry between all callers on purpose, pass key_builder=default_key_builder, or set public=True. Logged once per route and credential; each bypass is logged at DEBUG.
+@cache bypassed the shared backend for route '/me': the request carried an Authorization header and the route sets cache_authorized=True, but the cache key does not identify the caller, so the response is not cached (it would be served to the next caller) and is sent with Cache-Control: private. Put the verified caller's identity (for a session, the user ID it holds) into the key with a key_builder, or, if a header carries it, list that header in vary. To share one entry between all callers on purpose, pass key_builder=default_key_builder, or set public=True. Logged once per route and credential; each bypass is logged at DEBUG.
 ```
 
 The warning is logged once per route and credential kind for the life of the
@@ -1321,7 +1321,11 @@ app (CDN, reverse proxy) sees only the URL, so every response to a request with
 When identity comes from a cookie `@cache` cannot see (one your middleware
 reads directly), nothing marks the request as credentialed and the decorator's
 header goes out unchanged: set `private=True` (option 1), or send
-`Vary: Cookie` yourself if a shared cache may store it.
+`Vary: Cookie` yourself if a shared cache may store it. The same
+goes for a route that reads the session: Starlette's `SessionMiddleware` adds
+the header only if the session was read, which a hit does not do. Add it in a
+middleware of your own: with the default key, a response whose handler sets
+it is not stored.
 
 > [!CAUTION]
 > The key builder decides who sees whose data, so the identity it reads must
