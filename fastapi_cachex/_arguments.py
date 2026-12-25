@@ -90,6 +90,18 @@ _UNKEYED_CALLER_WARNING = (
     "Logged once per route and credential; each bypass is logged at DEBUG."
 )
 
+# An input of the route that the default key leaves out, so callers who differ
+# in it share an entry. Only a warning: the response may not depend on it (#657).
+_UNKEYED_INPUT_WARNING = (
+    "@cache keeps one entry of route %r for requests that differ in %s: the "
+    "cache key does not hold it. If the response depends on it, one caller's "
+    "response is served to the next: put it into the key (a header with "
+    "@cache(vary=...), anything else with a key_builder), or set "
+    "private=True. If it does not, key_builder=default_key_builder silences "
+    "this, but not on a cache_authorized=True route, where that shares one "
+    "entry between all callers. Logged once per route and input."
+)
+
 
 class _BypassWarner:
     """Log the credential bypass at ``WARNING`` once per route and credential.

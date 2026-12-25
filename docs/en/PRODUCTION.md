@@ -23,6 +23,11 @@ to the section that explains it; most are a line of configuration.
   per client and fails a command over that at once, which `@cache` treats as
   an outage. Use a `BlockingConnectionPool` sized for the requests one worker
   serves at once ([Connection pool size](BACKENDS.md#redis-pool-size)).
+- [ ] **Let only your app write to the cache server.** `@cache` refuses an entry
+  it could not have stored, such as a redirect or a `Set-Cookie`, but it
+  replays the body and the other headers as they are: a password or ACL and a
+  private network keep others from choosing them
+  ([URLs, TLS, ACL users and Sentinel](BACKENDS.md#redis-connecting)).
 - [ ] **Close the backend on shutdown**, in the app's lifespan
   ([Closing a backend](BACKENDS.md#closing-a-backend)).
 
@@ -39,6 +44,9 @@ to the section that explains it; most are a line of configuration.
 - [ ] **Vary on every header the response depends on**, such as
   `Accept-Language`; without it the first variant is served to everyone
   ([Varying on request headers](HTTP_CACHING.md#varying-on-request-headers)).
+  A `WARNING` names a `Header()` parameter, a body or an authenticated
+  `request.user` that the key leaves out
+  ([Inputs the key leaves out](HTTP_CACHING.md#unkeyed-inputs)).
 - [ ] **Leave `debug_header` off.** `X-Cache-Reason` tells a client that its
   request carried a session or that the backend failed
   ([Telling a hit from a miss](HTTP_CACHING.md#telling-a-hit-from-a-miss)).

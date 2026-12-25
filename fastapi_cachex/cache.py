@@ -225,6 +225,9 @@ def cache(
             A request with credentials (see ``cache_authorized``) still
             bypasses the backend unless ``public`` or ``cache_authorized`` is
             set, and a response that sets a cookie is still not stored.
+            With the default key, a ``Header()`` parameter whose header is
+            not listed here is logged at ``WARNING`` once per route, as are a
+            declared body and an authenticated ``request.user``.
         sort_query: Order the query parameters by name before building the
             key, so ``?a=1&b=2`` and ``?b=2&a=1`` share one entry. The sort is
             stable: repeated values of one name keep the order the client

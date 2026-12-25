@@ -125,6 +125,8 @@ GET /items  → 200, Cache-Control: max-age=60, Age: 42（儲存後 42 秒送出
 
 只有成功的回應會被儲存。handler *回傳* 非 2xx 狀態的回應（例如 `Response(..., status_code=404)`）會原樣傳出、永不快取，因此暫時性的錯誤不會取代或污染上一筆正常的項目。`206 Partial Content` 同樣排除在外，因為它的本文只對產生它的那個 `Range` 請求有意義。
 
+讀回的項目也會以相同的規則檢查，讓其他能寫入快取伺服器的人無法使路由以重新導向、Cookie 或夾帶的標頭行回應。狀態碼不在此列的項目、帶有 `Set-Cookie` 或無效標頭名稱的項目，以及標頭值含有 CR、LF、NUL 或非 latin-1 字元的項目，都視為未命中：handler 會執行，並以它的回應取代該項目。本文與其他標頭仍會照儲存的內容重播，因此請只讓你的應用程式能連到快取伺服器（#658）。
+
 屬於單一呼叫者的回應同樣不會被儲存（#296）：
 
 - **請求帶有 `Authorization` 或 Session 資料。** 依照 RFC 9111 §3.5 對共用快取的要求，這類請求會像 `private=True` 一樣繞過後端：不讀取也不寫入，handler 照常執行，`If-None-Match` 與新產生的回應比對。回應（以及 304）會以 `private` 取代 `public` 送出，並保留裝飾器的其他指令（`s-maxage` 與 `proxy-revalidate` 除外；`no_cache` 路由則為 `private, no-cache`），讓 CDN 或代理也不會儲存它。`public=True` 的路由不受此限。設定 `cache_authorized=True` 且鍵能辨識呼叫者的路由（見[需驗證身分的端點](#authenticated-endpoints)）會為這類請求讀寫後端，但回應仍帶有 `private`：項目只在後端依呼叫者區分，CDN 則只以 URL 為鍵（0.3.9 之前會原樣送出裝飾器的標頭，#372）。哪些請求算是帶有憑證，列在[帶有憑證的請求](#requests-with-credentials)。`must_revalidate=True` 不會解除繞過：RFC 9111 允許共用快取在 `must-revalidate` 下重複使用這類回應，但本函式庫要求明確選擇啟用。沒有正數 `ttl` 的路由本來就不經過後端，但它對這類請求的回應仍會加上 `private`（0.3.9 之前不會加，#362）；`private=True` 的路由本來就會送出 `private`。請求「帶有 Session 資料」是指在任何 Session 中介軟體（例如 Starlette 的 `SessionMiddleware`）下 `request.session` 不是空的。空的 Session 不算，單獨的 `Cookie` 標頭也不算。使用 starsessions 時，`@cache` 檢查時尚未載入的 Session（依賴項沒有呼叫 `load_session()`，也沒有 `SessionAutoloadMiddleware`），在請求帶有 Session cookie 時算是 Session 資料，因為 handler 仍可能載入它；沒帶時則不算。0.7.3 中這類路由會回應 500，更早的版本則讓它的每個請求都繞過後端（#679）。handler 或依賴項若寫入 Session（例如 CSRF 權杖或訪客 ID），回應會以 `private` 送出且不會儲存，因為 Session 中介軟體會替它加上 `Set-Cookie`。0.7.2 之前它會被儲存並提供給之後的訪客；0.7.2 仍會放過由依賴項寫入的、或寫回 Session 原有值的情況（#653）。Starlette 1.0 起會記錄每一次寫入 Session 的動作；不記錄寫入的 Session（Starlette 1.0 之前，或以一般 `dict` 存放的自訂中介軟體）只要不是空的就視為已寫入，因為 Starlette 1.0 之前會在每個這類回應加上 `Set-Cookie`。因此在這些版本上，帶有 Session 資料的請求，其回應一律不會儲存，設定 `cache_authorized=True` 也一樣。starsessions 在 Session 載入且不是空的時候，也會在每個回應送出它的 cookie，但 `@cache` 能判斷那個 cookie 是否只是送回同一個 Session ID：Session 在請求之前已存在於 store、請求送出的正是那個 ID，而且依賴項（與 store 比對：對 `public` 或 `cache_authorized` 路由的 GET 會多讀一次）與 handler 都沒有改動它。這樣的回應會儲存並以 `private` 送出；`public` 路由也一樣，與 Starlette 1.0 的 Session 相同，因為它的回應必須對每個人都相同。新的 Session、重新產生的 ID，或依賴項與 handler 的寫入，仍視為已寫入（#681）；清空原本有資料的 Session 也算，因為 starsessions 會因此刪除 cookie（#682）。有些寫入 `@cache` 看不到，回應可能不帶 `private`，但 Session 中介軟體仍會加上 `Set-Cookie`（#666）：一是在 `@cache` 返回之後才發生的寫入，例如 `scope="function"` 的 `yield` 依賴項在收尾階段，或中介軟體在 `call_next()` 之後的寫入；二是 Session 不記錄寫入時（Starlette 1.0 之前，或自訂中介軟體的一般 `dict`；starsessions 則能辨識），由依賴項清空原本有資料的 Session。這類路由請設定 `no_store=True`，或不要使用 `@cache`。只設定 `private=True` 並不夠：搭配 `no_cache=True` 時，以及回應為錯誤狀態碼時，都不會送出 `private`。0.3.9 之前只有 `Authorization` 會觸發繞過，讀取 Session 的路由只加上 `@cache` 時，會把一位訪客的回應提供給下一位（#319）。0.5.0 之前，已移除的 `FastAPICacheXSessionMiddleware` 載入的 Session（來自 `X-Session-Token`、Bearer 權杖或它的 Cookie）也算，請參閱[遷移至 0.5.0](MIGRATING_0_5.md#cache-session-token)。會讀取後端的路由第一次繞過時，會以 `WARNING` 等級記錄（見[帶有憑證的請求](#requests-with-credentials)）。
@@ -310,6 +312,24 @@ logging.getLogger("fastapi_cachex.cache").setLevel(logging.ERROR)
 ```
 
 這也會隱藏下文所述的後端錯誤警告，因此適用時請優先使用 `private=True`。
+
+### 不在鍵中的輸入 {#unkeyed-inputs}
+
+其他輸入不會繞過後端，因為回應不一定取決於它們。使用預設鍵時，這些輸入不同的呼叫者會共用同一筆項目。這類路由第一次有請求讀取後端時，會以 `WARNING` 等級記錄，每個路由與輸入一次，對象包括：
+
+- 在依賴樹的任何一層以 `Header()` 讀取、但不在 `vary` 中的標頭，包括 `Header()` 模型的欄位。不包括 `Host`（鍵的一部分）、`Authorization`（除非路由另有設定，否則會繞過後端）、`Cache-Control`、`If-None-Match`、`If-Modified-Since`、`Range` 與 `If-Range`；
+- 在會回應 GET 的路由上宣告的本文參數；
+- `request.user`：Starlette 的 `AuthenticationMiddleware` 驗證了某位呼叫者之後，除非 `vary` 列出該請求送出的[憑證標頭](#credential-headers-are-hashed)，且沒有為它設定正規化函式。
+
+```text
+@cache keeps one entry of route '/greeting' for requests that differ in the accept-language header (read with Header()): the cache key does not hold it. If the response depends on it, one caller's response is served to the next: put it into the key (a header with @cache(vary=...), anything else with a key_builder), or set private=True. If it does not, key_builder=default_key_builder silences this, but not on a cache_authorized=True route, where that shares one entry between all callers. Logged once per route and input.
+```
+
+這只是警告：儲存與送出的內容都不變，也絕不會記錄任何值。`public=True` 表示不論由誰請求，回應都相同，因此它會讓 `request.user` 與名稱像憑證的標頭（`X-API-Key`）不再發出警告，但 `Accept-Language` 或本文仍會。從不提供已儲存項目的路由（`private`、`no_store`、`no_cache`、沒有正數 `ttl`），以及設定了 `key_builder` 的路由，都不會檢查。
+
+若回應並不取決於該輸入（例如只用來記錄的請求 ID），請傳入 `key_builder=default_key_builder`：鍵維持不變。使用 `sort_query=False` 時，請改為傳入 `key_builder=lambda request: build_cache_key(request, sort_query=False)`。不要在 `cache_authorized=True` 的路由上這樣做，因為在那裡 `key_builder` 會被視為能區分呼叫者。
+
+以其他方式讀取的輸入不會被發現：在 handler 中使用 `request.headers`、`request.cookies` 或 `await request.body()`，或由你的中介軟體放進 `request.state` 的值。
 
 ### 後端發生錯誤時 {#when-the-backend-fails}
 
@@ -553,7 +573,7 @@ warnings.filterwarnings("ignore", message="cache vary on Cookie")
 > 1. **`private=True`**：回應永遠不會從共用後端讀取，也不會寫入。`Cache-Control: private` 仍允許使用者自己的瀏覽器快取它，而 `If-None-Match` 重新驗證仍會對新產生的內容運作。
 > 2. **包含呼叫者身分的 key builder**：確實需要依使用者區分的伺服器端快取時使用。不要設定 `private`：`private=True` 會繞過後端，key builder 就永遠不會被使用。呼叫者以 `Authorization` 標頭、Session 資料，或路由的依賴項讀取的 API 金鑰或 Cookie 驗證身分時，請傳入 `cache_authorized=True`：沒有它，這類請求同樣會繞過後端。
 >
-> `@cache` 能辨識的憑證列在[帶有憑證的請求](#requests-with-credentials)。它看不到的憑證，例如你的中介軟體不透過 `Cookie()` 參數或 `APIKeyCookie`、直接從 `request.cookies` 讀取的權杖 Cookie，或以 `Header()` 而不是 `APIKeyHeader` 讀取的權杖標頭，不會觸發繞過：只加上 `@cache` 會把第一位呼叫者的回應提供給所有人，請改用上面兩種做法之一。
+> `@cache` 能辨識的憑證列在[帶有憑證的請求](#requests-with-credentials)。它看不到的憑證，例如你的中介軟體不透過 `Cookie()` 參數或 `APIKeyCookie`、直接從 `request.cookies` 讀取的權杖 Cookie，或以 `Header()` 而不是 `APIKeyHeader` 讀取的權杖標頭，不會觸發繞過：只加上 `@cache` 會把第一位呼叫者的回應提供給所有人，請改用上面兩種做法之一。其中 `Header()` 參數與已驗證的 `request.user` 至少會記錄一次警告，見[不在鍵中的輸入](#unkeyed-inputs)。
 
 ```python
 from fastapi import HTTPException

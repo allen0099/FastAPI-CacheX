@@ -1,6 +1,7 @@
 """Storing a response in a `CacheEntry` and replaying it, ETags and 304s."""
 
 import hashlib
+import re
 import time
 from collections.abc import Iterable
 from collections.abc import Mapping
@@ -11,6 +12,7 @@ from starlette.status import HTTP_206_PARTIAL_CONTENT
 from starlette.status import HTTP_300_MULTIPLE_CHOICES
 from starlette.status import HTTP_304_NOT_MODIFIED
 
+from ._vary import _FIELD_NAME_CHARS
 from .types import CacheEntry
 from .types import HeaderPairs
 
@@ -49,6 +51,35 @@ def _is_cacheable_status(status_code: int) -> bool:
     return (
         HTTP_200_OK <= status_code < HTTP_300_MULTIPLE_CHOICES
         and status_code != HTTP_206_PARTIAL_CONTENT
+    )
+
+
+# No header value may hold a CR, LF or NUL (RFC 9110 §5.5), and Starlette
+# encodes headers as latin-1, so any other character raises on every hit.
+_UNSENDABLE = re.compile(r"[\r\n\0\u0100-\U0010ffff]")
+
+
+def _could_be_stored(entry: CacheEntry) -> bool:
+    """Whether ``@cache`` could have stored ``entry`` (#658).
+
+    Whoever can write to the cache server could otherwise have a route answer
+    with a redirect, or with header lines smuggled in through a line break.
+    ``fingerprint`` and ``media_type`` are checked too: they are sent as
+    ``ETag`` and ``Content-Type``. ``set-cookie`` is refused, not just left
+    out as the rest of ``_UNCACHEABLE_HEADERS`` are on a hit: an entry built
+    outside ``@cache`` may carry those innocently.
+    """
+    return (
+        _is_cacheable_status(entry.status_code)
+        and not _UNSENDABLE.search(entry.fingerprint)
+        and not _UNSENDABLE.search(entry.media_type or "")
+        and all(
+            name
+            and _FIELD_NAME_CHARS.issuperset(name)
+            and name.lower() != "set-cookie"
+            and not _UNSENDABLE.search(value)
+            for name, value in entry.headers
+        )
     )
 
 

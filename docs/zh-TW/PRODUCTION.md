@@ -8,12 +8,13 @@ FastAPI-CacheX 應用程式承接真實流量之前要確認的事項。每一�
 - [ ] **為每個服務與環境設定自己的 `key_prefix`。** 使用預設值時，同一台伺服器上的兩個應用程式會讀到彼此的值、共用鎖名稱與 tag，其中一個的 `clear()` 也會清掉另一個的項目（[選擇後端](BACKENDS.md#choosing-a-backend)）。
 - [ ] **讓後端快速失敗。** 預設情況下，Redis 停止運作時一個請求要好幾秒才會放棄。請設定較短的逾時，並在後端設定 `retry=Retry(NoBackoff(), 0)`（`RedisConfig` 則為 `retries=0`）（[Redis 停止運作時快速失敗](BACKENDS.md#failing-fast-when-redis-is-down)）；Memcached 則設定 `connect_timeout` 與 `timeout`（[Memcached](BACKENDS.md#memcached)）。
 - [ ] **設定 Redis 連線池大小。** redis-py 8 每個客戶端最多允許 100 條連線，超過時指令會立刻失敗，`@cache` 會把它當成 Redis 停止運作。請使用依一個 worker 同時處理的請求數設定大小的 `BlockingConnectionPool`（[連線池大小](BACKENDS.md#redis-pool-size)）。
+- [ ] **只讓你的應用程式寫入快取伺服器。** `@cache` 會拒絕它不可能儲存的項目，例如重新導向或帶有 `Set-Cookie` 的項目，但本文與其他標頭會照原樣重播：請以密碼或 ACL 以及私有網路，避免他人決定這些內容（[URL、TLS、ACL 使用者與 Sentinel](BACKENDS.md#redis-connecting)）。
 - [ ] **在關閉時關閉後端**，寫在應用程式的 lifespan 中（[關閉後端](BACKENDS.md#closing-a-backend)）。
 
 ## 誰會看到什麼 {#who-sees-what}
 
 - [ ] **清楚哪些路由是每個使用者各自的。** 帶有 `Authorization`、Session、API key，或路由的依賴項會讀取之 cookie 的請求，會繞過後端。`public=True` 讓所有呼叫者共用同一個項目，因此只在回應對每個人都相同時使用。`cache_authorized=True` 只有在快取鍵能區分呼叫者時才有作用：加入使用者的 `key_builder`，或對 `Authorization`、`X-API-Key` 等憑證標頭設定 `vary`（[帶有憑證的請求](HTTP_CACHING.md#requests-with-credentials)、[需驗證身分的端點](HTTP_CACHING.md#authenticated-endpoints)）。
-- [ ] **對回應所依賴的每個標頭設定 `vary`**，例如 `Accept-Language`；沒有設定時，第一個版本會送給所有人（[依請求標頭區分](HTTP_CACHING.md#varying-on-request-headers)）。
+- [ ] **對回應所依賴的每個標頭設定 `vary`**，例如 `Accept-Language`；沒有設定時，第一個版本會送給所有人（[依請求標頭區分](HTTP_CACHING.md#varying-on-request-headers)）。快取鍵遺漏 `Header()` 參數、本文或已驗證的 `request.user` 時，會有一則 `WARNING` 指出（[不在鍵中的輸入](HTTP_CACHING.md#unkeyed-inputs)）。
 - [ ] **不要開啟 `debug_header`。** `X-Cache-Reason` 會讓客戶端知道它的請求帶有 Session，或後端發生錯誤（[分辨命中與未命中](HTTP_CACHING.md#telling-a-hit-from-a-miss)）。
 - [ ] **保護監控路由。** `add_routes()` 本身沒有驗證；請傳入會檢查管理者身分的 `dependencies=[Depends(...)]`（[監控路由](HTTP_CACHING.md#monitoring-routes)）。
 
