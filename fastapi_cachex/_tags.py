@@ -9,8 +9,9 @@ written under the old one reads as a miss; they are left to expire.
 This needs no key enumeration, so it works on Memcached as well. A tag whose
 version is lost (expired after ``TAG_VERSION_TTL``, evicted, or the server
 restarted) gets a new one on the next write, which also invalidates what was
-written under it: losing state can only cost a miss, never serve an
-invalidated entry.
+written under it. Losing state costs a miss; only a version lost between an
+invalidation and the end of a computation that began before it lets that
+computation's outdated value be stored.
 """
 
 import secrets
@@ -25,19 +26,24 @@ TAG_KEY_PREFIX = "tag:"
 # How long a version is kept. Without an expiry a tag per user or per item
 # would leave a key behind for good. When a version expires, what was written
 # under it reads as a miss and the next write starts a new one, so a tagged
-# entry lives at most this long whatever its own ttl.
+# entry lives at most this long whatever its own ttl. Storing an entry does not
+# renew it: a `set_many` of the version just read could undo an invalidation
+# that came in between.
 TAG_VERSION_TTL = 30 * 24 * 60 * 60
 _TAG_FINGERPRINT = "tag"
+# The version a tag gets because a value is stored under it, not because the
+# tag was invalidated.
+_FIRST_FINGERPRINT = "tag-first"
 
 
 def _tag_key(name: str) -> str:
     return f"{TAG_KEY_PREFIX}{name}"
 
 
-def _version_entry() -> CacheEntry:
+def _version_entry(fingerprint: str = _TAG_FINGERPRINT) -> CacheEntry:
     """A new version: a token no earlier version of the tag had."""
     return CacheEntry(
-        fingerprint=_TAG_FINGERPRINT, content=secrets.token_hex(8).encode("ascii")
+        fingerprint=fingerprint, content=secrets.token_hex(8).encode("ascii")
     )
 
 
@@ -97,18 +103,28 @@ async def versions_to_record(
     """What an entry records as it is stored, or None if it must not be.
 
     A tag that had no version before the value was computed gets one now. If
-    someone else gave it one meanwhile, that may have been an invalidation,
-    so the value is not stored: the next request computes it again.
+    someone else gave it one meanwhile by storing a value too, that one is
+    recorded. If it was, or may have been, an invalidation, the value is not
+    stored: the next request computes it again.
+
+    Without that distinction, of all the keys computed at once under a tag
+    without a version, one was stored. So when the version of a busy tag
+    expired, which makes all its entries a miss at once, every waiting request
+    for the other keys ran its handler too, coalesced or not (#659).
     """
     versions: list[tuple[str, str]] = []
     for name, version in before.items():
         if version is not None:
             versions.append((name, version))
             continue
-        fresh = _version_entry()
-        if not await backend.set_if_absent(_tag_key(name), fresh, ttl=TAG_VERSION_TTL):
-            return None
-        versions.append((name, fresh.content.decode("ascii")))
+        key = _tag_key(name)
+        first = _version_entry(_FIRST_FINGERPRINT)
+        if not await backend.set_if_absent(key, first, ttl=TAG_VERSION_TTL):
+            theirs = (await backend.get_many([key])).get(key)
+            if theirs is None or theirs.fingerprint != _FIRST_FINGERPRINT:
+                return None
+            first = theirs
+        versions.append((name, first.content.decode("ascii")))
     return tuple(versions)
 
 

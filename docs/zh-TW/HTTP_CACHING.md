@@ -222,9 +222,9 @@ async def report() -> dict: ...
 - 更新是「發現項目過期的那個請求」的背景工作。handler 執行時該請求的依賴仍然開啟，請求的其他背景工作照常執行，接收 `BackgroundTasks` 的 handler 會拿到同一個物件。以 `Depends(..., scope="function")` 宣告的依賴在那時已經關閉；需要這種依賴的 handler 不應該把 `stale="revalidate"` 與 `serve_stale` 一起使用。
 - 每個行程中，同一個鍵一次只會有一個更新在執行。有多個 worker 時，每個 worker 可能各執行一個，除非路由設定了 [`coalesce="distributed"`](#across-workers)。
 - `HEAD` 請求會以過期的項目回應，但不會啟動更新，因為它的回應不會被儲存。
-- 若更新失敗（handler 拋出例外，或它的回應屬於不會被儲存的那一類），會記錄一則警告，過期的項目維持原狀，下一個請求會再試一次。
+- 若更新失敗（handler 拋出例外，或它的回應屬於不會被儲存的那一類），會記錄一則警告（[每分鐘最多一次](#log-throttling)），過期的項目維持原狀，下一個請求會再試一次。
 
-使用 `stale="error"` 時，低於 500 的 `HTTPException` 是 handler 的答案，會原樣送出：404 不算失敗。應用程式以 `add_exception_handler` 註冊了處理函式的例外也一樣，因為應用程式會把它轉成自己的回應。沒有過期項目可用時（冷鍵，或已超過保留時間），錯誤會原樣送出。每次改用過期項目回應都會記錄一行警告。搭配 `coalesce=True` 時，同時發現項目過期的請求只會執行一次 handler，和未命中時一樣。
+使用 `stale="error"` 時，低於 500 的 `HTTPException` 是 handler 的答案，會原樣送出：404 不算失敗。應用程式以 `add_exception_handler` 註冊了處理函式的例外也一樣，因為應用程式會把它轉成自己的回應。沒有過期項目可用時（冷鍵，或已超過保留時間），錯誤會原樣送出。改用過期項目回應時會記錄一行警告，[每分鐘最多一次](#log-throttling)。搭配 `coalesce=True` 時，同時發現項目過期的請求只會執行一次 handler，和未命中時一樣。
 
 `serve_stale=True` 需要 `stale`、`stale_ttl` 與正的 `ttl`，而且不能與 `private=True`、`no_cache=True` 或 `must_revalidate=True` 一起使用，因為它們不允許過期的回應。項目是否超過 `ttl`，是依照與它一起儲存的時間、以回應請求的那台伺服器的時鐘來判斷；時鐘相差幾秒的伺服器，對項目何時過期（stale）的判斷也會相差那麼多。
 
@@ -370,6 +370,14 @@ async def report():
 ```
 
 這只適用於 `@cache`。`invalidate()`、`CacheManager` 與 `CacheLock` 仍會把後端錯誤拋給呼叫端。
+
+#### 中斷期間的警告 {#log-throttling}
+
+其他在某個東西中斷期間會不斷重複的警告，也遵循上述後端失敗的規則：每個行程每分鐘最多一次，其餘以 `DEBUG` 記錄，並計入下一則警告。0.7.5 之前每次都會記錄，有些還附上 traceback。
+
+- 在 `fastapi_cachex.cache` 上，每個 handler 與其宣告的路徑各自每分鐘最多一次（以多個前綴引入的同一個 router 可能只算一個）：handler 失敗或回應 5xx 而改以[過期項目](#serving-stale-responses)回應、更新失敗或更新的回應沒有被儲存，以及等待其他 worker 過久。handler 以另一種方式失敗（不同的例外型別）時會立即記錄。整個行程合計每分鐘最多一次：[`coalesce="distributed"`](#concurrent-misses) 的鎖無法釋放。
+- 在 `fastapi_cachex.manager` 上：過期值更新失敗（每種例外型別各自每分鐘最多一次）、cache stampede 保護的鎖無法釋放，以及 `wait_timeout` 用盡。
+- 在 `fastapi_cachex.lock` 上：鎖的續約失敗，或撤回佔用失敗（[分散式鎖](LOCK.md)）。
 
 ## 快取鍵 {#cache-keys}
 
@@ -727,6 +735,7 @@ async def update_user(user_id: int):
 - tag 的版本是在有回應以它儲存時才建立的。回應沒有被儲存的請求（404、設定了 cookie）不會留下任何東西，所以無法利用由 URL 組成的 tag 來塞滿後端。
 - 版本是在 handler 執行之前讀取的，所以若資料在產生回應期間改變，該回應在失效之後不會被提供。
 - 這些 tag 與應用層快取共用：見[用 tag 讓一組值失效](APP_CACHE.md#group-invalidation-on-memcached)，其中也說明了 tag 的版本遺失時，以及從沒有 tag 的版本升級期間會發生什麼事。
+- tag 的版本在設定的 30 天後到期，屆時該 tag 的每個項目會同時變成未命中，不論它多近才儲存。請在昂貴的路由上使用 [`coalesce`](#concurrent-misses)，讓 handler 在那時每個鍵只執行一次；`serve_stale` 幫不上忙，因為 tag 沒有版本的項目絕不會被提供。如何自己選擇時間點，見[應用層快取](APP_CACHE.md#group-invalidation-on-memcached)。
 
 ### 使單一快取路由失效 {#invalidating-a-single-cached-route}
 
@@ -862,6 +871,8 @@ add_routes(
 - `GET {prefix}/cached-records`：列出每筆快取紀錄的大小、到期時間、`media_type`（儲存的回應的媒體類型，沒有時為 `null`），以及在 `include_content_preview=True` 時快取內容前 100 個位元組的預覽。預設 `content_preview` 為 `null`，不會有任何回應本文離開伺服器；鍵、大小與到期時間仍會回報。`content_type` 一律是 `"bytes"`，只為相容而保留；請改讀 `media_type`。
 
 兩個路由都只列出路由項目（格式為 `http:v3|scheme|method|host|path|query` 的鍵）；`CacheManager` 與鎖的鍵都會略過，未使用 `build_cache_key()` 的 `key_builder` 產生的鍵也一樣。
+
+對任一路由的每次請求都會讀取整個快取：後端前綴下的每個項目都會載入回應該請求的行程的記憶體，包含本文，也包含會被略過的 `CacheManager` 值，而且沒有分頁。在很大的 Redis 上這很慢，占用的記憶體也大約等於快取的內容。請在需要查看時才開啟這些路由，不要讓儀表板或健康檢查輪詢它們；若要持續觀察快取，請[統計它的事件](#counting-hits-and-misses)。
 
 > [!WARNING]
 > **這些路由本身沒有任何身分驗證。** `include_in_schema=False` 只是讓它們不出現在 OpenAPI 文件中；任何猜到路徑的人都能讀取。它們會暴露整個路由結構（包含查詢字串），設定 `include_content_preview=True` 時還會暴露每個快取回應的開頭。因此 `dependencies` 為必填：請傳入 `dependencies=[Depends(your_auth)]`，或將路由掛載在僅供內部使用的應用程式上。若本機或測試用的應用程式確實要保持開放，請傳入 `dependencies=[]` 明確選擇不設防護。

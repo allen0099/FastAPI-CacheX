@@ -127,7 +127,8 @@ async def import_users():
 - 失效的值不會被刪除，而是隨 TTL 消失，所以請為帶有 tag 的值設定 TTL。
 - 使用 `get_or_set()` 與 `@cached` 時，版本是在計算值之前讀取的，所以若資料在計算期間改變，算出來的值在失效之後不會被提供。
 - 版本從設定起保留 30 天，所以「每個使用者一個」或「每筆資料一個」的 tag 不會永久留下鍵。版本到期後，以該 tag 寫入的值會視為未命中，下一次寫入會開始新的版本：帶有 tag 的值最多存活 30 天，不論它自己的 TTL 多長。
-- 版本提早遺失時也一樣（Memcached 在記憶體不足時淘汰項目、`flush_all`、重新啟動，或設了 `max_entries` 的 `MemoryBackend`：`tag:` 鍵也算項目，可能被淘汰）。版本遺失只會多一次未命中，不會提供已失效的值。
+- 寫入值不會延長版本的壽命，因此常用的 tag 底下的所有值，會在版本設定的 30 天後同時變成未命中。此時 cache stampede 保護（預設開啟）與 `@cache` 路由的 [`coalesce`](HTTP_CACHING.md#concurrent-misses) 會讓每個鍵只計算一次（`coalesce=True` 是每個 worker 各一次，`coalesce="distributed"` 則是所有 worker 合計一次）。`stale_ttl` 與 `serve_stale` 幫不上忙：tag 沒有版本的值絕不會被提供，當作過期值也不會。若要自己選擇時間點，請在離峰時段對該 tag 呼叫 `invalidate_tags()`，間隔短於 30 天：它會設定新的版本，再保留 30 天。範圍較小的 tag（用 `user:42` 而不是 `users`）也能分散未命中，因為每個 tag 有自己的版本。
+- 版本提早遺失時也一樣（Memcached 在記憶體不足時淘汰項目、`flush_all`、重新啟動，或設了 `max_entries` 的 `MemoryBackend`：`tag:` 鍵也算項目，可能被淘汰）。版本遺失會多一次未命中。只有在失效之後遺失，而失效前讀到的值仍在計算時，那個值才可能被儲存並提供。
 - 0.6.1 之前的版本不認得 tag，會持續提供帶有 tag 的值直到 TTL 到期。請先把所有 worker 都升級，再依賴 `invalidate_tags()`。
 
 ## Cache stampede 保護 {#stampede-protection}
@@ -155,7 +156,7 @@ manager = CacheManager(lock=False)  # 每次並行未命中都各自計算
 3. **等待者**：其他呼叫者以指數退避（基準 50ms、倍率 1.5 倍、上限 500ms）與隨機抖動（±10%）輪詢快取，直到值出現為止。未指定 `wait_timeout` 時，呼叫者受限於持鎖者的 `lock_ttl` 期間持續等待，不會有固定的期限。
 4. **接手**：若勝出者失敗或其鎖已過期，等待中的呼叫者會接手取得鎖、重新檢查快取並在需要時執行計算。
 5. **可重新進入（Re-entrancy）**：同一工作（task）內對同一個鍵遞迴呼叫 `get_or_set()` 會自動跳過取鎖，避免自我死鎖。
-6. **逾時**：當明確指定的 `wait_timeout` 到期時，`raise_on_timeout=False` 會記錄警告並回退為直接執行 factory 計算（優雅降級），而 `raise_on_timeout=True` 則拋出 `LockTimeoutError`。
+6. **逾時**：當明確指定的 `wait_timeout` 到期時，`raise_on_timeout=False` 會記錄警告（[每分鐘最多一次](HTTP_CACHING.md#log-throttling)）並回退為直接執行 factory 計算（優雅降級），而 `raise_on_timeout=True` 則拋出 `LockTimeoutError`。
 
 請確保 `lock_ttl` 超過 `factory` 的預期執行時間。若 `factory` 執行時間超過 `lock_ttl`，鎖會在執行途中過期，導致等待中的呼叫者發起第二次計算。
 
@@ -195,7 +196,7 @@ async def load_rates() -> dict[str, float]: ...
 - **同一時間只有一個更新**：每個行程中的每個鍵。使用 `lock=True`（預設）時，共用後端的所有行程合計也只有一個：其他行程會回傳過期的值，而不是等待鎖。
 - **需要 `ttl`**：在呼叫時傳入，或設定 manager 的 `default_ttl`；否則會拋出 `ValueError`。
 - **只有帶 `stale_ttl` 的呼叫會拿到過期的值。** `get()`、`get_many()` 與 `has()` 把它視為未命中，`add()` 會取代它，不帶 `stale_ttl` 的 `get_or_set()` 則和一般未命中一樣執行 `factory`。因此直接讀取這個鍵的程式永遠不會看到比 `ttl` 更舊的值。
-- **只有 `factory` 自己拋出的例外會以過期的值回應。** 無法連上後端、值無法存成 JSON，以及值不符合 `type_`，都會和未命中時一樣拋出。每次更新失敗後，下一次呼叫會再執行一次 `factory`，並記錄 `Refreshing a stale value failed` 這則警告，因此緩慢的失敗每次都會讓一個呼叫者等上那麼久：`stale_ttl` 遮住的是錯誤，不是等待。請為 `factory` 裡呼叫上游的部分自行設定較短的逾時。
+- **只有 `factory` 自己拋出的例外會以過期的值回應。** 無法連上後端、值無法存成 JSON，以及值不符合 `type_`，都會和未命中時一樣拋出。每次更新失敗後，下一次呼叫會再執行一次 `factory`，並記錄 `Refreshing a stale value failed` 這則警告（[每分鐘最多一次](HTTP_CACHING.md#log-throttling)），因此緩慢的失敗每次都會讓一個呼叫者等上那麼久：`stale_ttl` 遮住的是錯誤，不是等待。請為 `factory` 裡呼叫上游的部分自行設定較短的逾時。
 - tag 被失效的值是未命中，不是過期的值。
 - 值何時過期（stale）是以牆上時鐘的時間與值一起儲存的，並以讀取它的行程的時鐘比較；時鐘相差幾秒的伺服器，判斷也會相差那麼多。0.6.3 之前的版本不認得這個時間：滾動升級期間，舊版本會在整個 `ttl + stale_ttl` 期間回傳這個值。
 - 拿到過期值的呼叫者會回報為 `stale` [事件](HTTP_CACHING.md#counting-hits-and-misses)；執行更新的呼叫者則回報為 `miss`，若它的 `factory` 拋出例外，後面再跟一個 `stale`。

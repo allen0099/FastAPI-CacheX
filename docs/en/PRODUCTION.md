@@ -7,7 +7,8 @@ to the section that explains it; most are a line of configuration.
 
 - [ ] **Set the backend at startup.** Without one, `@cache` falls back to a
   per-process `MemoryBackend` and logs a `WARNING`: with several workers each
-  has its own cache, and an invalidation reaches only one of them. Use Redis
+  has its own cache, and an invalidation reaches only one of them. That
+  fallback also has no size limit. Use Redis
   or Memcached for more than one process
   ([Choosing a backend](BACKENDS.md#choosing-a-backend)).
 - [ ] **Give every service and environment its own `key_prefix`.** With the
@@ -57,7 +58,8 @@ to the section that explains it; most are a line of configuration.
   ([Telling a hit from a miss](HTTP_CACHING.md#telling-a-hit-from-a-miss)).
 - [ ] **Protect the monitoring routes.** `add_routes()` has no
   authentication of its own; pass `dependencies=[Depends(...)]` that checks an
-  admin ([Monitoring routes](HTTP_CACHING.md#monitoring-routes)).
+  admin, and do not poll the routes: each request loads the whole cache into
+  memory ([Monitoring routes](HTTP_CACHING.md#monitoring-routes)).
 
 ## Load and outages
 
@@ -69,7 +71,10 @@ to the section that explains it; most are a line of configuration.
 - [ ] **Coalesce expensive routes.** `coalesce=True` runs the handler once per
   key in each worker for concurrent misses, also while the backend is down;
   `coalesce="distributed"` once across workers
-  ([Concurrent misses](HTTP_CACHING.md#concurrent-misses)).
+  ([Concurrent misses](HTTP_CACHING.md#concurrent-misses)). This matters most
+  for a tag shared by many entries: they all become a miss at once when it is
+  invalidated, and
+  [30 days after its version was set](APP_CACHE.md#group-invalidation-on-memcached).
 - [ ] **Decide what a route does when the handler fails or is slow.**
   `serve_stale` keeps answering from an expired entry
   ([Serving stale responses](HTTP_CACHING.md#serving-stale-responses)).
@@ -98,7 +103,8 @@ to the section that explains it; most are a line of configuration.
   ([Counting hits and misses](HTTP_CACHING.md#counting-hits-and-misses)).
 - [ ] **Keep the library's log warnings**: `@cache` logs backend failures at
   `WARNING` on the `fastapi_cachex.cache` logger, at most once a minute per
-  kind; `CacheManager`, `CacheLock` and invalidation raise instead
+  kind, so alert on the first one rather than on their number;
+  `CacheManager`, `CacheLock` and invalidation raise instead
   ([When the backend fails](HTTP_CACHING.md#when-the-backend-fails)).
 - [ ] **Test with a fresh cache per test**, and turn the cache off where a
   test needs every request to run the handler ([Testing your app](TESTING.md)).

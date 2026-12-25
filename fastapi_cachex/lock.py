@@ -10,12 +10,14 @@ import time
 from datetime import timedelta
 from types import TracebackType
 
+from fastapi_cachex._throttle import warn_throttled
 from fastapi_cachex.backends.base import LOCK_KEY_PREFIX
 from fastapi_cachex.backends.base import BaseCacheBackend
 from fastapi_cachex.backends.base import validate_ttl
 from fastapi_cachex.exceptions import LockTimeoutError
 from fastapi_cachex.proxy import BackendProxy
 from fastapi_cachex.types import CacheEntry
+from fastapi_cachex.types import error_text
 from fastapi_cachex.types import log_ref
 
 logger = logging.getLogger(__name__)
@@ -286,14 +288,21 @@ class CacheLock:
     def _log_failed_withdrawal(self, withdrawal: "asyncio.Task[bool]") -> None:
         """Log a withdrawal that raised; reading the exception also retrieves it."""
         _pending_withdrawals.discard(withdrawal)
-        if withdrawal.cancelled() or withdrawal.exception() is None:
+        if withdrawal.cancelled():
+            return
+        error = withdrawal.exception()
+        if error is None:
             return
         # Lock names often embed user IDs or e-mails: only a digest at WARNING.
         key_ref = log_ref(self.key)
-        logger.warning(
-            "CacheLock could not withdraw an interrupted claim; key_ref=%s",
+        # Throttled: with the backend down, every acquire() gets here (#659).
+        warn_throttled(
+            logger,
+            "CacheLock could not withdraw an interrupted claim (%s: %r); key_ref=%s",
+            type(error).__name__,
+            error_text(error),
             key_ref,
-            exc_info=withdrawal.exception(),
+            exc_info=error,
         )
         logger.debug(
             "CacheLock could not withdraw an interrupted claim; key_ref=%s key=%s",
@@ -326,12 +335,15 @@ class CacheLock:
                 renewed = await asyncio.wait_for(
                     self.extend(ttl), timeout=max(0.0, renewed_at + ttl - started)
                 )
-            except Exception:
+            except Exception as e:  # noqa: BLE001 - logged and tried again
                 # Lock names often embed user IDs or e-mails: only a digest.
-                logger.warning(
-                    "CacheLock could not renew its lock; key_ref=%s",
+                warn_throttled(
+                    logger,
+                    "CacheLock could not renew its lock (%s: %r); key_ref=%s",
+                    type(e).__name__,
+                    error_text(e),
                     log_ref(self.key),
-                    exc_info=True,
+                    exc_info=e,
                 )
                 renewed = time.monotonic() - renewed_at < ttl
                 if renewed:  # not expired yet: try again
