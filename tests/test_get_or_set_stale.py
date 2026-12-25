@@ -206,6 +206,32 @@ async def test_failing_refreshes_warn_once_a_minute_whatever_the_key(
     ]
 
 
+async def test_a_refresh_lock_that_cannot_be_released_warns_once_a_minute(
+    manager: CacheManager,
+    factory: _Factory,
+    clock: _Clock,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in ("a", "b"):
+        await manager.get_or_set(key, factory, ttl=TTL, stale_ttl=TTL)
+    clock.now += TTL + 1
+    released = CacheLock.release
+
+    async def release(self: CacheLock) -> bool:
+        await released(self)
+        raise RuntimeError
+
+    monkeypatch.setattr(CacheLock, "release", release)
+    with caplog.at_level(logging.WARNING, logger="fastapi_cachex.manager"):
+        for key in ("a", "b"):
+            await manager.get_or_set(key, factory, ttl=TTL, stale_ttl=TTL)
+
+    assert [
+        "Failed to release the refresh lock" in r.getMessage() for r in caplog.records
+    ] == [True]
+
+
 async def test_a_failed_refresh_is_a_miss_and_a_stale_event(
     manager: CacheManager, factory: _Factory, clock: _Clock
 ) -> None:
