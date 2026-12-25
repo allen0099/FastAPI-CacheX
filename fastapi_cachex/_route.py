@@ -1132,7 +1132,7 @@ class _Route:
                 type(e).__name__,
                 error_text(e),
                 call.request.url.path,
-                source=self._source(call.request),
+                source=(*self._source(call.request), type(e).__qualname__),
             )
         finally:
             _release_refresh(backend, cache_key)
@@ -1214,7 +1214,7 @@ class _Route:
                 type(e).__name__,
                 error_text(e),
                 call.request.url.path,
-                source=self._source(call.request),
+                source=(*self._source(call.request), type(e).__qualname__),
             )
             return None
         if fallback is not None and rendered[0].status_code >= _SERVER_ERROR:

@@ -194,7 +194,16 @@ async def test_failing_refreshes_warn_once_a_minute_whatever_the_key(
         for n in range(3):
             await manager.get_or_set(f"k{n}", factory, ttl=TTL, stale_ttl=TTL)
 
-    assert len(caplog.records) == 1
+        async def other() -> None:
+            raise LookupError
+
+        # Another upstream, going by how it fails, is not hidden.
+        await manager.get_or_set("k0", other, ttl=TTL, stale_ttl=TTL)
+
+    assert [r.args[0] for r in caplog.records if r.args] == [  # type: ignore[index]
+        "RuntimeError",
+        "LookupError",
+    ]
 
 
 async def test_a_failed_refresh_is_a_miss_and_a_stale_event(

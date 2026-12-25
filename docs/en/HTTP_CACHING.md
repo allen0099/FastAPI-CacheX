@@ -732,10 +732,12 @@ rule as the backend failures above: at most once a minute in each process, the
 others at `DEBUG` and counted into the next warning. Before 0.7.5 each was
 logged every time, some with a traceback.
 
-- On `fastapi_cachex.cache`, once a minute for each route: a handler that failed or
+- On `fastapi_cachex.cache`, once a minute for each handler and path
+  template (a router included under two prefixes counts once): a handler that failed or
   answered 5xx while a [stale entry](#serving-stale-responses) was served, a
   refresh that failed or was not stored, and a wait for another worker that
-  took too long. Once a minute for the process: a lock of
+  took too long. A handler that fails in another way (another exception type)
+  is logged at once. Once a minute for the process: a lock of
   [`coalesce="distributed"`](#concurrent-misses) that could not be released.
 - On `fastapi_cachex.manager`: a stale value whose refresh failed (once a minute
   for each exception type), a stampede

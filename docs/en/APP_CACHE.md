@@ -272,7 +272,9 @@ How it works, and what follows from it:
 - The same happens if a version is lost earlier (Memcached evicts under
   memory pressure, `flush_all`, a restart, or a `MemoryBackend` with
   `max_entries`, where the `tag:` keys count as entries and can be evicted).
-  Losing it can cost a miss, never serve an invalidated value.
+  Losing it costs a miss. Only if it is lost after an invalidation, while a
+  value read before that invalidation is still being computed, can that value
+  be stored and served.
 - A release before 0.6.1 does not know about tags and serves a tagged value
   until its TTL. Upgrade every worker before relying on `invalidate_tags()`.
 

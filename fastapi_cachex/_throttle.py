@@ -48,8 +48,7 @@ def warn_throttled(
 
     ``message`` tells the kinds of failure apart, so it must be a constant.
     ``source`` is what failed, when a failure of one must not hide another's: a
-    decorated handler and its path template, say. A warning that counts earlier failures
-    leaves the traceback out: the first one had it.
+    decorated handler and its path template, say.
     """
     count = failures_to_report(message, source)
     if count is None:
@@ -60,6 +59,6 @@ def warn_throttled(
         message,
         *args,
         more_text(count),
-        exc_info=None if count else exc_info,
+        exc_info=exc_info,
         stacklevel=2,
     )

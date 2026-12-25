@@ -192,7 +192,7 @@ async def test_acquiring_during_an_outage_warns_once_a_minute(
     assert first.exc_info
     assert "more since" not in first.getMessage()
     assert "(3 more since the last warning, at DEBUG)" in second.getMessage()
-    assert not second.exc_info  # the first one had the traceback
+    assert second.exc_info
 
 
 async def test_a_failed_renewal_is_retried() -> None:

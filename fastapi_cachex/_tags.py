@@ -9,8 +9,9 @@ written under the old one reads as a miss; they are left to expire.
 This needs no key enumeration, so it works on Memcached as well. A tag whose
 version is lost (expired after ``TAG_VERSION_TTL``, evicted, or the server
 restarted) gets a new one on the next write, which also invalidates what was
-written under it: losing state can only cost a miss, never serve an
-invalidated entry.
+written under it. Losing state costs a miss; only a version lost between an
+invalidation and the end of a computation that began before it lets that
+computation's outdated value be stored.
 """
 
 import secrets

@@ -489,8 +489,8 @@ def test_a_failing_handler_warns_once_a_minute_per_route(
     assert ["'/item/0'" in warnings[0], "'/other'" in warnings[1]] == [True, True]
     assert len(warnings) == 2
     # Keyed by the template: requested paths would grow it without a bound.
-    sources = [cast("tuple[object, str]", source) for _, source in _failure_log]
-    assert {path for _, path in sources} == {"/item/{n}", "/other"}
+    sources = [cast("tuple[object, ...]", source) for _, source in _failure_log]
+    assert {source[1] for source in sources} == {"/item/{n}", "/other"}
 
 
 def test_a_failing_route_does_not_hide_one_with_the_same_path_in_another_router(
